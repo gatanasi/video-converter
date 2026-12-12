@@ -1,5 +1,5 @@
 import { VideoListContainer, Video } from '../types';
-import { escapeHtml, formatBytes } from '../utils/utils';
+import { escapeHtml, formatBytes, setLiveText } from '../utils/utils';
 
 /**
  * Video List Component - Displays videos from Google Drive and handles selection.
@@ -169,7 +169,7 @@ export class VideoListComponent {
             this.headerCheckbox.disabled = this.videoList.length === 0;
         }
         if (this.selectionCounter) {
-            this.selectionCounter.textContent = `${count} video${count !== 1 ? 's' : ''} selected`;
+            setLiveText(this.selectionCounter, `${count} video${count !== 1 ? 's' : ''} selected`);
             this.selectionCounter.style.display = count > 0 ? 'block' : 'none';
         }
         if (this.deselectAllBtn) {

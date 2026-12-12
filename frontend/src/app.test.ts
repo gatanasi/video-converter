@@ -49,6 +49,49 @@ describe('Video conversion page', () => {
         vi.clearAllMocks();
     });
 
+    function submitWithFocus() {
+        convert.focus();
+        convert.click();
+        // Browsers blur the focused button when its fieldset is disabled. jsdom doesn't.
+        convert.blur();
+    }
+
+    it('returns lost focus to retry after failure and to the picker after success', async () => {
+        vi.mocked(apiService.uploadAndConvert).mockResolvedValueOnce({ success: false });
+        chooseFile();
+        submitWithFocus();
+        await vi.waitFor(() => expect(switchSource.disabled).toBe(false));
+        expect(document.activeElement).toBe(convert);
+        vi.mocked(apiService.uploadAndConvert).mockResolvedValueOnce({ success: true });
+        submitWithFocus();
+        await vi.waitFor(() => expect(switchSource.disabled).toBe(false));
+        expect(document.activeElement).toBe(document.querySelector('#file-upload'));
+    });
+
+    it.each(['files', 'theme'])('leaves focus alone if the user moved to %s during upload', async destination => {
+        vi.mocked(apiService.uploadAndConvert).mockResolvedValueOnce({ success: false });
+        chooseFile();
+        submitWithFocus();
+        if (destination === 'files') app.activateTab('files');
+        else document.getElementById('theme-toggle')!.focus();
+        const active = document.activeElement;
+        await vi.waitFor(() => expect(switchSource.disabled).toBe(false));
+        expect(document.activeElement).toBe(active);
+    });
+
+    it('leaves unchanged live labels intact when selecting, clearing and switching sources', () => {
+        const action = convert.querySelector('[aria-live]')!;
+        const load = document.querySelector('#load-videos-btn[aria-live]')!;
+        const actionText = action.firstChild;
+        const loadText = load.firstChild;
+        chooseFile();
+        document.getElementById('upload-clear-btn')!.click();
+        switchSource.click();
+        switchSource.click();
+        expect(action.firstChild).toBe(actionText);
+        expect(load.firstChild).toBe(loadText);
+    });
+
     it('locks the source while uploading, allows a retry, then clears the local file', async () => {
         vi.mocked(apiService.uploadAndConvert)
             .mockResolvedValueOnce({ success: false, error: 'Try again' })
@@ -155,7 +198,7 @@ describe('Video conversion page', () => {
         folder.value = '';
         await app.loadVideosFromDrive();
         expect(feedback.textContent).toContain('valid Google Drive folder');
-        convert.click();
+        submitWithFocus();
         expect(convert.textContent).toContain('Starting');
         expect(feedback.textContent).toBe('');
         expect(messages.textContent).toBe('');
@@ -163,6 +206,7 @@ describe('Video conversion page', () => {
         expect(document.querySelectorAll('.video-checkbox:checked')).toHaveLength(2);
         await vi.waitFor(() => expect(convert.disabled).toBe(true));
         expect(apiService.convertFromDrive).toHaveBeenCalledTimes(2);
+        expect(document.activeElement).toBe(folder);
         expect(messages.textContent).toContain('Started 2 Drive conversions');
         expect(feedback.textContent).toBe('');
         expect(window.scrollTo).not.toHaveBeenCalled();
@@ -220,10 +264,14 @@ describe('Video conversion page', () => {
         document.querySelector<HTMLButtonElement>('#select-all-btn')!.click();
         const refresh = app.loadVideosFromDrive();
         vi.mocked(apiService.convertFromDrive).mockRejectedValueOnce(new Error('Quota exceeded'));
-        convert.click();
+        const counter = document.querySelector('.selection-counter')!;
+        const countText = counter.firstChild;
+        submitWithFocus();
         await vi.waitFor(() => expect(switchSource.disabled).toBe(false));
         failRefresh(new Error('Old folder failure'));
         await refresh;
+        expect(counter.firstChild).toBe(countText);
+        expect(document.activeElement).toBe(convert);
         expect(convert.disabled).toBe(false);
         expect(document.querySelectorAll('.video-checkbox:checked')).toHaveLength(1);
         expect(feedback.querySelector('.error')?.textContent).toContain('one.mp4: Quota exceeded');

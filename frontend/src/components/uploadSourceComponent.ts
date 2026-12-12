@@ -34,7 +34,7 @@ export class UploadSourceComponent {
         });
         this.removeButton.addEventListener('click', () => {
             this.clear();
-            this.input.focus();
+            this.focusPicker();
         });
 
         container.addEventListener('dragover', event => {
@@ -59,6 +59,10 @@ export class UploadSourceComponent {
 
     get file(): File | null {
         return this.selection;
+    }
+
+    focusPicker(): void {
+        this.input.focus();
     }
 
     private select(file: File, isDirectory = false): void {

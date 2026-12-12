@@ -1,4 +1,5 @@
 import { ConversionOptions, ConversionQuality } from '../types';
+import { setLiveText } from '../utils/utils';
 
 /** Keep the visible action and the submitted options tied to the same native controls. */
 export class ConversionFormComponent {
@@ -28,7 +29,7 @@ export class ConversionFormComponent {
 
     setBusy(message: string | null): void {
         this.fields.disabled = message !== null;
-        if (message) this.label.textContent = message;
+        if (message) setLiveText(this.label, message);
         else this.updateAction();
     }
 
@@ -36,7 +37,7 @@ export class ConversionFormComponent {
         if (this.fields.disabled) return;
         this.button.disabled = this.count === 0;
         const quantity = this.count > 1 ? ` ${this.count}` : '';
-        this.label.textContent = `Convert${quantity} to ${this.format.value.toUpperCase()}`;
+        setLiveText(this.label, `Convert${quantity} to ${this.format.value.toUpperCase()}`);
     }
 
     getConversionOptions(): ConversionOptions {

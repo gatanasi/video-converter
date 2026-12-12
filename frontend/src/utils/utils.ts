@@ -20,9 +20,11 @@ export function formatBytes(bytes: number, decimals: number = 2): string {
     return `${parseFloat((bytes / Math.pow(k, i)).toFixed(dm))} ${sizes[i]}`;
 }
 
-/**
- * Message type options for the showMessage function
- */
+/** Replacing even identical text nodes can trigger another live announcement. */
+export function setLiveText(element: HTMLElement, text: string): void {
+    if (element.textContent !== text) element.textContent = text;
+}
+
 export type MessageType = 'info' | 'success' | 'warning' | 'error';
 
 // A message can disappear through dismissal, expiry, replacement or a direct clear.

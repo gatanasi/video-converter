@@ -10,7 +10,7 @@ import { ConversionFormComponent } from './components/conversionFormComponent.js
 import { FileListComponent } from './components/fileListComponent.js';
 import { VideoListComponent } from './components/videoListComponent.js';
 import { UploadSourceComponent } from './components/uploadSourceComponent.js';
-import { showMessage, clearMessages } from './utils/utils.js';
+import { showMessage, clearMessages, setLiveText } from './utils/utils.js';
 import { ThemeController } from './theme.js';
 import { Video, ConversionOptions } from './types';
 
@@ -162,7 +162,8 @@ export class App {
         }, { signal: this.appAbortController.signal });
 
         this.switchSourceBtn.addEventListener('click', () => this.switchSource());
-        document.getElementById('convert-btn')!.addEventListener('click', () => this.submitConversion());
+        const convert = document.querySelector<HTMLButtonElement>('#convert-btn')!;
+        convert.addEventListener('click', () => this.submitConversion(convert));
     }
 
     private getTabFromHash(hash: string): string {
@@ -185,7 +186,7 @@ export class App {
         // A reset or submission supersedes any pending folder response.
         this.driveRequest++;
         this.loadVideosBtn.disabled = false;
-        this.loadVideosBtn.textContent = 'Load videos';
+        setLiveText(this.loadVideosBtn, 'Load videos');
     }
 
     private clearDriveSelection(): void {
@@ -211,7 +212,8 @@ export class App {
         this.conversionFormComponent.setSelectionCount(count);
     }
 
-    private async submitConversion(): Promise<void> {
+    private async submitConversion(convert: HTMLButtonElement): Promise<void> {
+        const restoreFocus = convert.matches(':focus-visible');
         const isDrive = this.currentVideoSource === 'drive';
         if (isDrive && this.loadVideosBtn.disabled) this.finishDriveLoad();
         clearMessages(this.sourceMessages);
@@ -227,6 +229,12 @@ export class App {
             clearPending();
             this.switchSourceBtn.disabled = false;
             this.conversionFormComponent.setBusy(null);
+            // Disabling the fieldset drops keyboard focus. Respect navigation during the request.
+            if (restoreFocus && this.currentTab === 'convert' && document.activeElement === document.body) {
+                if (!convert.disabled) convert.focus();
+                else if (isDrive) this.folderIdInput.focus();
+                else this.uploadSource.focusPicker();
+            }
         }
     }
 
@@ -251,7 +259,7 @@ export class App {
 
         const request = ++this.driveRequest;
         this.loadVideosBtn.disabled = true;
-        this.loadVideosBtn.textContent = 'Loading…';
+        setLiveText(this.loadVideosBtn, 'Loading…');
         clearMessages(this.sourceMessages);
 
         try {
