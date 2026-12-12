@@ -49,31 +49,37 @@ export function showMessage(
     const message: HTMLDivElement = document.createElement('div');
     message.className = `message ${type}`;
     message.textContent = text;
-    message.setAttribute('role', type === 'error' || type === 'warning' ? 'alert' : 'status');
+    const role = type === 'error' || type === 'warning' ? 'alert' : 'status';
+    // Keep live regions mounted and the dismiss button outside their announced text.
+    const target = container.querySelector(`[role="${role}"]`) ?? container;
+    if (target === container) message.setAttribute('role', role);
 
     const dismiss = document.createElement('button');
     dismiss.type = 'button';
     dismiss.className = 'btn-icon';
     dismiss.setAttribute('aria-label', 'Dismiss message');
     dismiss.textContent = '×';
-    const origin = document.activeElement;
+    const panel = container.closest('.tab-panel');
+    const active = document.activeElement;
+    const inPanel = !panel || (!panel.classList.contains('hidden') && panel.contains(active));
+    const origin = inPanel && active instanceof HTMLElement ? active : null;
+    let previous: HTMLElement | null = null;
     dismiss.addEventListener('focus', event => {
-        const previous = event.relatedTarget;
+        // Refocusing the browser window can fire focus again without a related target.
+        if (event.relatedTarget instanceof HTMLElement) previous = event.relatedTarget;
         messageFocus.set(container, () => {
-            if (origin instanceof HTMLElement && origin.isConnected) origin.focus();
+            if (origin?.isConnected) origin.focus();
             // The original control may have been removed, hidden or disabled.
-            if (document.activeElement === document.body && previous instanceof HTMLElement) previous.focus();
+            if (document.activeElement === document.body) previous?.focus();
         });
     });
-    // Input descriptions reference only the text, never the dismiss button.
-    const target = container.querySelector('[data-message-text]') ?? container;
     const clear = () => {
         if (message.parentNode === target) clearMessages(container);
     };
     dismiss.addEventListener('click', clear);
     target.append(message);
     container.append(dismiss);
-    container.classList.remove('hidden');
+    container.classList.remove('sr-only');
 
     // Auto-hide non-error messages
     if ((type === 'success' || type === 'info') && timeout > 0) {
@@ -91,7 +97,7 @@ export function clearMessages(container: HTMLElement): void {
     messageFocus.delete(container);
     container.querySelector('.message')?.remove();
     container.querySelector('button')?.remove();
-    container.classList.add('hidden');
+    container.classList.add('sr-only');
     restore?.();
 }
 

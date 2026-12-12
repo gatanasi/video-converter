@@ -79,6 +79,37 @@ describe('Video conversion page', () => {
         expect(document.activeElement).toBe(active);
     });
 
+    it('does not move focus after an unfocused click or carry a Convert failure into Library', async () => {
+        vi.mocked(apiService.uploadAndConvert).mockResolvedValueOnce({ success: false, error: 'Rejected' });
+        chooseFile();
+        document.getElementById('upload-clear-btn')!.blur();
+        convert.click();
+        await vi.waitFor(() => expect(switchSource.disabled).toBe(false));
+        expect(document.activeElement).toBe(document.body);
+        expect(feedback.textContent).toContain('Rejected');
+        app.activateTab('files');
+        const notice = document.getElementById('library-submission')!;
+        expect(notice.textContent).toBe('');
+        expect(notice.classList.contains('sr-only')).toBe(true);
+    });
+
+    it('keeps live text mounted separately from the dismiss control', () => {
+        for (const area of [feedback, messages, document.getElementById('library-submission')!]) {
+            expect(area.hasAttribute('aria-live')).toBe(false);
+            expect(area.classList.contains('hidden')).toBe(false);
+            expect(area.querySelector('[role=status]')?.textContent).toBe('');
+            expect(area.querySelector('[role=alert]')?.textContent).toBe('');
+        }
+        const alert = feedback.querySelector('[role=alert]')!;
+        chooseFile(new File(['text'], 'bad.txt', { type: 'text/plain' }));
+        expect(alert.textContent).toContain('bad.txt');
+        const dismiss = feedback.querySelector('button')!;
+        expect(dismiss.closest('[role=alert], [role=status]')).toBeNull();
+        dismiss.click();
+        expect(feedback.querySelector('[role=alert]')).toBe(alert);
+        expect(alert.textContent).toBe('');
+    });
+
     it('leaves unchanged live labels intact when selecting, clearing and switching sources', () => {
         const action = convert.querySelector('[aria-live]')!;
         const load = document.querySelector('#load-videos-btn[aria-live]')!;
@@ -152,27 +183,50 @@ describe('Video conversion page', () => {
         convert.click();
         app.activateTab('files');
         const library = document.querySelector('#files-panel')!;
-        expect(library.querySelector('[role=status]')?.textContent).toContain('Uploading');
+        expect(library.querySelector('[role=status]')?.textContent).toContain('Uploading ocean.mp4');
         await vi.waitFor(() => expect(switchSource.disabled).toBe(false));
-        expect(library.querySelector('[role=status]')).toBeNull();
+        expect(library.querySelector('[role=status]')?.textContent).toBe('');
         expect(library.querySelector('[role=alert]')?.textContent).toContain('ocean.mp4');
         expect(library.querySelector('[role=alert]')?.textContent).toContain('Convert');
         app.activateTab('convert');
-        expect(library.querySelector('[role=alert]')).toBeNull();
+        expect(library.querySelector('[role=alert]')?.textContent).toBe('');
         expect(feedback.textContent).toContain('Too large');
         expect(messages.textContent).toBe('');
+    });
+
+    it('returns to the previous source control when dismissing a failure received in Library', async () => {
+        vi.mocked(apiService.uploadAndConvert).mockResolvedValueOnce({ success: false });
+        chooseFile();
+        convert.click();
+        app.activateTab('files');
+        document.querySelector<HTMLButtonElement>('[data-tab=files]')!.focus();
+        await vi.waitFor(() => expect(switchSource.disabled).toBe(false));
+        app.activateTab('convert');
+        const remove = document.getElementById('upload-clear-btn')!;
+        remove.focus();
+        const dismiss = feedback.querySelector('button')!;
+        dismiss.focus();
+        dismiss.dispatchEvent(new FocusEvent('focus', { relatedTarget: null }));
+        dismiss.click();
+        expect(document.activeElement).toBe(remove);
     });
 
     it('removes pending Library feedback on success and clears the success on source switch', async () => {
         vi.mocked(apiService.uploadAndConvert).mockResolvedValueOnce({ success: true });
         chooseFile();
-        convert.click();
-        app.activateTab('files');
-        app.activateTab('convert');
-        app.activateTab('files');
-        expect(document.querySelector('#files-panel [role=status]')).not.toBeNull();
+        vi.useFakeTimers();
+        try {
+            convert.click();
+            app.activateTab('files');
+            app.activateTab('convert');
+            app.activateTab('files');
+            vi.advanceTimersByTime(60000);
+            expect(document.querySelector('#files-panel [role=status]')?.textContent).toContain('Uploading');
+        } finally {
+            vi.useRealTimers();
+        }
         await vi.waitFor(() => expect(switchSource.disabled).toBe(false));
-        expect(document.querySelector('#files-panel [role=status]')).toBeNull();
+        expect(document.querySelector('#files-panel [role=status]')?.textContent).toBe('');
         expect(messages.textContent).toContain('Converting ocean.mp4');
         app.activateTab('convert');
         switchSource.click();

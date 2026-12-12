@@ -19,6 +19,7 @@ export class App {
     private messageArea: HTMLElement;
     private sourceMessages: HTMLElement;
     private librarySubmission: HTMLElement;
+    private clearLibraryFailure?: () => void;
     private activeConversionsContainer: HTMLElement;
     private tabButtons: NodeListOf<HTMLButtonElement>;
     private tabPanels: NodeListOf<HTMLElement>;
@@ -220,8 +221,8 @@ export class App {
         clearMessages(this.messageArea);
         this.switchSourceBtn.disabled = true;
         this.conversionFormComponent.setBusy(isDrive ? 'Starting…' : 'Uploading…');
-        const clearPending = showMessage(this.librarySubmission,
-            isDrive ? 'Starting Drive conversions…' : 'Uploading video…', 'info', 0);
+        const pending = isDrive ? 'Starting Drive conversions…' : `Uploading ${this.uploadSource.file?.name || 'video'}…`;
+        const clearPending = showMessage(this.librarySubmission, pending, 'info', 0);
         try {
             if (isDrive) await this.submitDriveConversion();
             else await this.submitUploadConversion();
@@ -241,7 +242,7 @@ export class App {
     private showSubmissionFailure(detail: string, summary: string, type: 'warning' | 'error' = 'error'): void {
         showMessage(this.sourceMessages, detail, type);
         if (this.currentTab === 'files') {
-            showMessage(this.librarySubmission, `${summary} Open Convert to retry.`, type);
+            this.clearLibraryFailure = showMessage(this.librarySubmission, `${summary} Open Convert to retry.`, type);
         }
     }
 
@@ -443,9 +444,8 @@ export class App {
         if (tabId === 'files') {
             this.fileListComponent.loadFiles();
         } else if (tabId === 'convert') {
-            // Returning to Convert reveals the detailed failure. Keep any pending notice for a round trip.
-            if (!this.switchSourceBtn.disabled) clearMessages(this.librarySubmission);
-            // Ensure correct source sections are visible when switching TO convert tab
+            this.clearLibraryFailure?.();
+            this.clearLibraryFailure = undefined;
             this.updateSourceVisibility();
         }
     }

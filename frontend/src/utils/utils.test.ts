@@ -40,7 +40,7 @@ describe('showMessage / clearMessages', () => {
     beforeEach(() => {
         vi.useFakeTimers();
         container = document.createElement('div');
-        container.classList.add('hidden');
+        container.classList.add('sr-only');
         origin = document.createElement('button');
         field = document.createElement('input');
         document.body.append(origin, field, container);
@@ -59,7 +59,7 @@ describe('showMessage / clearMessages', () => {
         expect(message?.textContent).toBe('Hello');
         expect(message?.classList.contains('error')).toBe(true);
         expect(message?.getAttribute('role')).toBe('alert');
-        expect(container.classList.contains('hidden')).toBe(false);
+        expect(container.classList.contains('sr-only')).toBe(false);
     });
 
     it('replaces any previous message', () => {
@@ -69,12 +69,20 @@ describe('showMessage / clearMessages', () => {
         expect(container.querySelector('.message')?.textContent).toBe('Second');
     });
 
+    it('keeps a pending notice until explicitly cleared when timeout is zero', () => {
+        const clear = showMessage(container, 'Uploading…', 'info', 0);
+        vi.advanceTimersByTime(60000);
+        expect(container.querySelector('.message')?.textContent).toBe('Uploading…');
+        clear();
+        expect(container.querySelector('.message')).toBeNull();
+    });
+
     it('auto-hides info and success messages after the timeout', () => {
         showMessage(container, 'Saved', 'success', 3000);
         expect(container.querySelector('.message')).not.toBeNull();
         vi.advanceTimersByTime(3000);
         expect(container.querySelector('.message')).toBeNull();
-        expect(container.classList.contains('hidden')).toBe(true);
+        expect(container.classList.contains('sr-only')).toBe(true);
     });
 
     it('keeps a replacement error when the previous success expires', () => {
@@ -88,7 +96,7 @@ describe('showMessage / clearMessages', () => {
     it('lets the user dismiss a persistent error', () => {
         showMessage(container, 'Error', 'error');
         container.querySelector<HTMLButtonElement>('button[aria-label="Dismiss message"]')!.click();
-        expect(container.classList.contains('hidden')).toBe(true);
+        expect(container.classList.contains('sr-only')).toBe(true);
         expect(container.children).toHaveLength(0);
     });
 
@@ -132,7 +140,7 @@ describe('showMessage / clearMessages', () => {
         expect(container.querySelector('.message')).not.toBeNull();
         clearMessages(container);
         expect(container.children).toHaveLength(0);
-        expect(container.classList.contains('hidden')).toBe(true);
+        expect(container.classList.contains('sr-only')).toBe(true);
     });
 });
 
