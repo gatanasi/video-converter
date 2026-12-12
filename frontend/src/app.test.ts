@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from './app';
 import apiService from './api/apiService';
-import { loadPage } from './test/loadPage';
+import { loadPage, stubPreview } from './test/loadPage';
 
 vi.mock('./api/apiService.js', () => ({
     default: {
@@ -31,6 +31,7 @@ describe('Video conversion page', () => {
 
     beforeEach(() => {
         loadPage();
+        stubPreview();
         vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
         app = new App();
         convert = document.querySelector('#convert-btn')!;
@@ -40,6 +41,7 @@ describe('Video conversion page', () => {
 
     afterEach(() => {
         app.destroy();
+        vi.unstubAllGlobals();
         vi.clearAllMocks();
     });
 

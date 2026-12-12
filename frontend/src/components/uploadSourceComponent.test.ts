@@ -1,8 +1,6 @@
-import { loadPage } from '../test/loadPage';
+import { loadPage, stubPreview } from '../test/loadPage';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { UploadSourceComponent } from './uploadSourceComponent';
-
-const revoke = vi.fn();
 
 describe('UploadSourceComponent', () => {
     let source: UploadSourceComponent;
@@ -14,10 +12,7 @@ describe('UploadSourceComponent', () => {
         loadPage();
         container = document.getElementById('upload-source-section')!;
         input = container.querySelector('input[type=file]')!;
-        vi.stubGlobal('URL', class extends URL {
-            static createObjectURL = vi.fn(() => 'blob:clip');
-            static revokeObjectURL = revoke;
-        });
+        stubPreview();
         source = new UploadSourceComponent(container, document.getElementById('message-area')!, onChange);
     });
 
@@ -31,10 +26,31 @@ describe('UploadSourceComponent', () => {
         input.dispatchEvent(new Event('change'));
     }
 
-    function drop(file: File) {
-        const event = Object.assign(new Event('drop', { bubbles: true }), { dataTransfer: { files: [file] } });
+    function drop(file: File, items?: Partial<DataTransferItem>[]) {
+        const event = Object.assign(new Event('drop', { bubbles: true }), { dataTransfer: { files: [file], items } });
         container.dispatchEvent(event);
     }
+
+    it('keeps the current selection when a folder is dropped alongside text', () => {
+        const file = new File(['clip'], 'ocean.mkv');
+        choose(file);
+        drop(new File([], 'folder'), [
+            { kind: 'string' },
+            { kind: 'file', webkitGetAsEntry: () => ({ isDirectory: true } as FileSystemDirectoryEntry) },
+        ]);
+        expect(source.file).toBe(file);
+        expect(document.querySelector('#message-area')?.textContent).toContain('folder');
+    });
+
+    it('keeps the replacement highlight until the drag leaves the panel', () => {
+        choose(new File(['clip'], 'ocean.mkv'));
+        const name = container.querySelector('#upload-file-name')!;
+        name.dispatchEvent(new Event('dragover', { bubbles: true }));
+        name.dispatchEvent(new MouseEvent('dragleave', { bubbles: true, relatedTarget: container.querySelector('button') }));
+        expect(container.classList.contains('dragover')).toBe(true);
+        name.dispatchEvent(new MouseEvent('dragleave', { bubbles: true, relatedTarget: document.body }));
+        expect(container.classList.contains('dragover')).toBe(false);
+    });
 
     it('rejects non-video input from the picker without replacing the current preview', () => {
         const original = new File(['clip'], 'ocean.mp4', { type: 'video/mp4' });
@@ -46,7 +62,7 @@ describe('UploadSourceComponent', () => {
         expect(source.file).toBe(original);
         expect(document.getElementById('message-area')?.textContent).toContain('document.mp4');
         expect(URL.createObjectURL).toHaveBeenCalledTimes(1);
-        expect(revoke).not.toHaveBeenCalled();
+        expect(URL.revokeObjectURL).not.toHaveBeenCalled();
     });
 
     it('keeps unknown formats available for conversion without creating a browser URL', () => {
@@ -73,9 +89,13 @@ describe('UploadSourceComponent', () => {
         expect(blob).toMatchObject({ type: 'video/mp4', size: file.size });
         expect(preview.muted).toBe(true);
         expect(preview.autoplay).toBe(false);
+        expect(preview.preload).toBe('metadata');
+        expect(document.activeElement?.getAttribute('aria-describedby')).toBe('upload-file-name');
         expect(preview.src).toBe('blob:clip');
         container.querySelector('button')!.click();
-        expect(revoke).toHaveBeenCalledWith('blob:clip');
+        expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:clip');
+        expect(preview.hasAttribute('src')).toBe(false);
+        expect(preview.load).toHaveBeenCalledOnce();
         expect(container.querySelector('video')).toBeNull();
         expect(source.file).toBeNull();
         expect(document.activeElement).toBe(input);
@@ -90,7 +110,7 @@ describe('UploadSourceComponent', () => {
         expect(container.querySelector('#source-format')?.textContent).toBe('MKV');
         expect(container.querySelector('video')).toBeNull();
         source.clear();
-        expect(revoke).toHaveBeenCalledTimes(1);
+        expect(URL.revokeObjectURL).toHaveBeenCalledTimes(1);
     });
 
     it('keeps the current file on invalid drops and handles replacements and long extensions', () => {
@@ -100,9 +120,9 @@ describe('UploadSourceComponent', () => {
         expect(source.file).toBe(file);
         expect(document.getElementById('message-area')?.textContent).toContain('bad.txt');
         drop(new File([], 'video.unusuallylong', { type: 'video/mp4' }));
-        expect(revoke).toHaveBeenCalledTimes(1);
+        expect(URL.revokeObjectURL).toHaveBeenCalledTimes(1);
         expect(container.querySelector('#source-format')?.textContent).toBe('Video');
         source.clear();
-        expect(revoke).toHaveBeenCalledTimes(2);
+        expect(URL.revokeObjectURL).toHaveBeenCalledTimes(2);
     });
 });

@@ -64,7 +64,7 @@
     color: var(--pine);
   }
 
-  .source-panel.dragover, .dropzone:has(:focus-visible) {
+  .source-panel.dragover > :not([hidden]), .dropzone:has(:focus-visible) {
     outline: 3px solid var(--mint);
     outline-offset: -6px;
   }
@@ -115,7 +115,7 @@
   }
 
   #upload-file-size::before {
-    content: "/";
+    content: "/" / "";
     margin-right: 0.5rem;
   }
 

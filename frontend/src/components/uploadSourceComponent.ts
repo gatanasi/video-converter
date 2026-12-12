@@ -37,12 +37,19 @@ export class UploadSourceComponent {
             event.preventDefault();
             if (!this.input.matches(':disabled')) container.classList.add('dragover');
         });
-        container.addEventListener('dragleave', () => container.classList.remove('dragover'));
+        container.addEventListener('dragleave', event => {
+            if (event.relatedTarget instanceof Node && container.contains(event.relatedTarget)) return;
+            container.classList.remove('dragover');
+        });
         container.addEventListener('drop', event => {
             event.preventDefault();
             container.classList.remove('dragover');
-            const file = event.dataTransfer?.files[0];
-            if (file) this.select(file);
+            const transfer = event.dataTransfer;
+            const file = transfer?.files[0];
+            if (!file) return;
+            // The items list can include text before the first file.
+            const item = Array.from(transfer.items ?? []).find(item => item.kind === 'file');
+            this.select(file, item?.webkitGetAsEntry?.()?.isDirectory);
         });
     }
 
@@ -50,9 +57,9 @@ export class UploadSourceComponent {
         return this.selection;
     }
 
-    private select(file: File): void {
+    private select(file: File, isDirectory = false): void {
         if (this.input.matches(':disabled')) return;
-        if (file.type && !file.type.startsWith('video/')) {
+        if (isDirectory || (file.type && !file.type.startsWith('video/'))) {
             this.input.value = '';
             showMessage(this.messages, `"${file.name}" does not look like a video file.`, 'error');
             return;
@@ -72,13 +79,14 @@ export class UploadSourceComponent {
         this.onChange();
 
         const previewType = PREVIEW_TYPES.find(type => type === file.type);
-        if (previewType && URL.createObjectURL) {
-            // Only expose a video-typed blob URL. Keep the original file for upload.
+        if (previewType) {
+            // The allowlist gates previews. The separate Blob makes the trusted MIME
+            // source explicit to CodeQL (#19) without changing the bytes or upload.
             const previewBlob = new Blob([file], { type: previewType });
             const video = document.createElement('video');
             video.muted = true;
             video.playsInline = true;
-            video.preload = 'auto';
+            video.preload = 'metadata';
             video.setAttribute('aria-hidden', 'true');
             video.onerror = () => this.releasePreview();
             this.preview = video;
@@ -93,6 +101,7 @@ export class UploadSourceComponent {
         this.preview.onerror = null;
         URL.revokeObjectURL(this.preview.src);
         this.preview.removeAttribute('src');
+        this.preview.load();
         this.preview.remove();
         this.preview = undefined;
     }
