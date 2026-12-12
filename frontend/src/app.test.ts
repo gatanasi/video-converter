@@ -362,6 +362,29 @@ describe('Video conversion page', () => {
         expect(convert.disabled).toBe(true);
     });
 
+    it.each(['success', 'failure'])('ignores a late folder %s after an invalid Enter', async outcome => {
+        switchSource.click();
+        folder.value = 'first';
+        const list = vi.mocked(apiService.listVideos);
+        list.mockResolvedValueOnce([{ id: 'keep', name: 'keep.mp4' }]);
+        await app.loadVideosFromDrive();
+        document.querySelector<HTMLInputElement>('.video-checkbox')!.click();
+
+        folder.value = 'second';
+        if (outcome === 'success') list.mockResolvedValueOnce([{ id: 'stale', name: 'stale.mp4' }]);
+        else list.mockRejectedValueOnce(new Error('stale failure'));
+        const pending = app.loadVideosFromDrive();
+        folder.value = '';
+        folder.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+        const load = document.querySelector<HTMLButtonElement>('#load-videos-btn')!;
+        expect(load.disabled).toBe(false);
+        expect(load.textContent).toBe('Load videos');
+        await pending;
+        expect(feedback.textContent).toContain('valid Google Drive folder');
+        expect(document.querySelector<HTMLInputElement>('.video-checkbox:checked')?.dataset.id).toBe('keep');
+        expect(convert.disabled).toBe(false);
+    });
+
     it('keeps a newer Drive load busy when an earlier load fails after reset', async () => {
         switchSource.click();
         const load = document.querySelector<HTMLButtonElement>('#load-videos-btn')!;

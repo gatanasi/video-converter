@@ -183,7 +183,7 @@ export class App {
     }
 
     private finishDriveLoad(): void {
-        // A reset or submission supersedes any pending folder response.
+        // A reset, invalid folder or submission supersedes any pending folder response.
         this.driveRequest++;
         this.loadVideosBtn.disabled = false;
         setLiveText(this.loadVideosBtn, 'Load videos');
@@ -252,6 +252,7 @@ export class App {
         clearMessages(this.messageArea);
         const folderId = configManager.extractFolderId(this.folderIdInput.value);
         if (!folderId) {
+            this.finishDriveLoad();
             this.folderIdInput.focus();
             showMessage(this.sourceMessages, 'Please enter a valid Google Drive folder ID or URL.', 'error');
             return;

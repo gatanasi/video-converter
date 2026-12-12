@@ -114,11 +114,17 @@ describe('VideoListComponent', () => {
         expect(onSelectVideos).toHaveBeenLastCalledWith([]);
     });
 
-    it('marks the header checkbox indeterminate for partial selections', () => {
+    it('toggles once on a direct checkbox click and resets mixed state on select all', () => {
         component.displayVideos(VIDEOS);
-        container.querySelector<HTMLTableRowElement>('tr[data-id="a"]')!.click();
+        const box = container.querySelector<HTMLInputElement>('.video-checkbox')!;
+        box.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+        expect(box.checked).toBe(true);
+        expect(onSelectVideos).toHaveBeenCalledExactlyOnceWith([VIDEOS[0]]);
         const headerCheckbox = container.querySelector<HTMLInputElement>('#header-checkbox')!;
         expect(headerCheckbox.indeterminate).toBe(true);
         expect(headerCheckbox.checked).toBe(false);
+        container.querySelector<HTMLButtonElement>('#select-all-btn')!.click();
+        expect(headerCheckbox.checked).toBe(true);
+        expect(headerCheckbox.indeterminate).toBe(false);
     });
 });
