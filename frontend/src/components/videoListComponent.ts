@@ -81,7 +81,9 @@ export class VideoListComponent {
         const thead = document.createElement('thead');
         thead.innerHTML = `
             <tr>
-                <th class="video-select"><input type="checkbox" id="header-checkbox" title="Select/Deselect All"></th>
+                <th class="video-select">
+                    <input type="checkbox" id="header-checkbox" aria-label="Select all videos" title="Select/Deselect All">
+                </th>
                 <th class="video-name">Name</th>
                 <th class="video-size">Size</th>
                 <th class="video-type">Type</th>

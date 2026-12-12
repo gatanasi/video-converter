@@ -103,6 +103,7 @@ describe('VideoListComponent', () => {
     it('drives selection through the header checkbox', () => {
         component.displayVideos(VIDEOS);
         const headerCheckbox = container.querySelector<HTMLInputElement>('#header-checkbox')!;
+        expect(headerCheckbox.getAttribute('aria-label')).toBe('Select all videos');
 
         headerCheckbox.checked = true;
         headerCheckbox.dispatchEvent(new Event('change'));
