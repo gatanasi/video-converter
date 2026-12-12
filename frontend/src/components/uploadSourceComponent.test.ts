@@ -39,8 +39,10 @@ describe('UploadSourceComponent', () => {
     it('rejects non-video input from the picker without replacing the current preview', () => {
         const original = new File(['clip'], 'ocean.mp4', { type: 'video/mp4' });
         choose(original);
+        Object.defineProperty(input, 'value', { writable: true, value: 'document.mp4' });
         choose(new File(['not a video'], 'document.mp4', { type: 'text/html' }));
 
+        expect(input.value).toBe('');
         expect(source.file).toBe(original);
         expect(document.getElementById('message-area')?.textContent).toContain('document.mp4');
         expect(URL.createObjectURL).toHaveBeenCalledTimes(1);

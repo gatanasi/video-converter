@@ -20,6 +20,7 @@ describe('Video conversion page', () => {
     let app: App;
     let convert: HTMLButtonElement;
     let switchSource: HTMLButtonElement;
+    let folder: HTMLInputElement;
     const file = new File(['clip'], 'ocean.mp4', { type: 'video/mp4' });
 
     function chooseFile() {
@@ -34,6 +35,7 @@ describe('Video conversion page', () => {
         app = new App();
         convert = document.querySelector('#convert-btn')!;
         switchSource = document.querySelector('#switch-source')!;
+        folder = document.querySelector('#folder-id')!;
     });
 
     afterEach(() => {
@@ -53,6 +55,11 @@ describe('Video conversion page', () => {
         convert.click();
         expect(switchSource.disabled).toBe(true);
         expect(convert.matches(':disabled')).toBe(true);
+        const replacement = new File(['other'], 'replacement.mp4', { type: 'video/mp4' });
+        document.querySelector('#upload-source-section')!.dispatchEvent(
+            Object.assign(new Event('drop'), { dataTransfer: { files: [replacement] } })
+        );
+        expect(document.querySelector('#upload-file-name')?.textContent).toBe(file.name);
         await vi.waitFor(() => expect(switchSource.disabled).toBe(false));
         expect(convert.textContent).toContain('Convert to MP4');
         expect(convert.disabled).toBe(false);
@@ -71,7 +78,7 @@ describe('Video conversion page', () => {
         chooseFile();
         switchSource.click();
         expect(convert.disabled).toBe(true);
-        document.querySelector<HTMLInputElement>('#folder-id')!.value = 'abcdefghijklmnopqrstuv';
+        folder.value = 'abcdefghijklmnopqrstuv';
         await app.loadVideosFromDrive();
         document.querySelector<HTMLButtonElement>('#select-all-btn')!.click();
         expect(convert.textContent).toContain('Convert 2 to MOV');
@@ -98,7 +105,7 @@ describe('Video conversion page', () => {
 
     it('ignores a Drive folder response after the user resets the source', async () => {
         switchSource.click();
-        document.querySelector<HTMLInputElement>('#folder-id')!.value = 'abcdefghijk';
+        folder.value = 'abcdefghijk';
         vi.mocked(apiService.listVideos).mockResolvedValue([{ id: 'old', name: 'old.mp4' }]);
         const loading = app.loadVideosFromDrive();
         switchSource.click();
@@ -106,5 +113,54 @@ describe('Video conversion page', () => {
         await loading;
         expect(document.querySelector('#video-list')?.textContent).toBe('');
         expect(convert.disabled).toBe(true);
+    });
+
+    it('keeps a newer Drive load busy when an earlier load fails after reset', async () => {
+        switchSource.click();
+        const load = document.querySelector<HTMLButtonElement>('#load-videos-btn')!;
+        let finish!: () => void;
+        vi.mocked(apiService.listVideos)
+            .mockRejectedValueOnce(new Error('stale failure'))
+            .mockReturnValueOnce(new Promise(resolve => { finish = () => resolve([]); }));
+        folder.value = 'abcdefghijk';
+        const first = app.loadVideosFromDrive();
+        const reset = app.handleResetFolderId();
+        folder.value = 'lmnopqrstuv';
+        const second = app.loadVideosFromDrive();
+        await Promise.all([first, reset]);
+        expect(load.disabled).toBe(true);
+        expect(document.querySelector('#message-area')?.textContent).toContain('Loading videos');
+        finish();
+        await second;
+        expect(load.disabled).toBe(false);
+    });
+
+    it('restores the server default when the reset is still current', async () => {
+        switchSource.click();
+        folder.value = 'old-folder';
+        vi.mocked(apiService.getServerConfig).mockResolvedValueOnce({ defaultDriveFolderId: 'server' });
+        await app.handleResetFolderId();
+        expect(folder.value).toBe('server');
+    });
+
+    it.each(['initial load', 'reset'])('preserves a typed folder during %s', async action => {
+        switchSource.click();
+        vi.mocked(apiService.getServerConfig).mockResolvedValueOnce({ defaultDriveFolderId: 'server' });
+        const pending = action === 'reset' ? app.handleResetFolderId() : app.loadDefaultFolder('startup');
+        folder.value = 'my-new-folder';
+        await pending;
+        expect(folder.value).toBe('my-new-folder');
+    });
+
+    it.each(['success', 'failure'])('ignores reset %s after leaving Drive', async outcome => {
+        switchSource.click();
+        const config = vi.mocked(apiService.getServerConfig);
+        if (outcome === 'success') config.mockResolvedValueOnce({ defaultDriveFolderId: 'server' });
+        else config.mockRejectedValueOnce(new Error('stale reset'));
+        const pending = app.handleResetFolderId();
+        switchSource.click();
+        await pending;
+        expect(folder.value).toBe('');
+        expect(document.querySelector('#message-area')?.textContent).toBe('');
     });
 });

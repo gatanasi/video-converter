@@ -48,11 +48,12 @@ describe('ConversionFormComponent', () => {
     it('locks settings while submitting and restores the current batch count and format', () => {
         component.setSelectionCount(3);
         component.setBusy('Starting…');
+        component.setSelectionCount(2);
         expect(button.matches(':disabled')).toBe(true);
         expect(button.textContent).toContain('Starting…');
         component.setBusy(null);
         expect(button.matches(':disabled')).toBe(false);
-        expect(button.textContent).toContain('Convert 3 to MOV');
+        expect(button.textContent).toContain('Convert 2 to MOV');
         component.setSelectionCount(0);
         expect(button.disabled).toBe(true);
     });

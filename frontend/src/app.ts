@@ -81,7 +81,7 @@ export class App {
 
         this.initComponents();
         this.setupEventListeners();
-        this.loadConfigAndInitialData();
+        this.loadDefaultFolder('startup');
 
         // Initialize tab based on URL hash, defaulting to 'convert'
         const initialHash = window.location.hash.slice(1);
@@ -212,20 +212,6 @@ export class App {
         } finally {
             this.switchSourceBtn.disabled = false;
             this.conversionFormComponent.setBusy(null);
-        }
-    }
-
-    async loadConfigAndInitialData(): Promise<void> {
-        try {
-            // Load server config to potentially get a default folder ID.
-            const serverConfig = await apiService.getServerConfig();
-            if (serverConfig.defaultDriveFolderId) {
-                this.folderIdInput.value = serverConfig.defaultDriveFolderId;
-            }
-        } catch (error: unknown) {
-            console.error('Error loading server configuration:', error);
-            const errorMessage = error instanceof Error ? error.message : 'Failed to load server configuration.';
-            showMessage(this.messageArea, errorMessage, 'error');
         }
     }
 
@@ -426,30 +412,34 @@ export class App {
         this.uploadProgressPercent.textContent = '0%';
     }
 
-    // Handle resetting the folder ID
     async handleResetFolderId(): Promise<void> {
         clearMessages(this.messageArea);
-
-        // Clear input field
         this.folderIdInput.value = '';
-
         this.clearDriveSelection();
-        const request = this.driveRequest;
+        await this.loadDefaultFolder('reset');
+    }
 
-        // Attempt to reload default from server config into the input field
+    async loadDefaultFolder(reason: 'startup' | 'reset'): Promise<void> {
+        const request = this.driveRequest;
+        const isStale = () => request !== this.driveRequest || this.folderIdInput.value !== '';
         try {
-            const serverConfig = await apiService.getServerConfig();
-            if (request !== this.driveRequest || this.folderIdInput.value) return;
-            if (serverConfig.defaultDriveFolderId) {
-                this.folderIdInput.value = serverConfig.defaultDriveFolderId;
-                showMessage(this.messageArea, 'Folder ID input cleared. Server default loaded.', 'info');
-            } else {
-                showMessage(this.messageArea, 'Folder ID input cleared.', 'info');
+            const { defaultDriveFolderId } = await apiService.getServerConfig();
+            if (isStale()) return;
+            this.folderIdInput.value = defaultDriveFolderId;
+            if (reason === 'reset') {
+                showMessage(this.messageArea, defaultDriveFolderId
+                    ? 'Folder ID input cleared. Server default loaded.'
+                    : 'Folder ID input cleared.', 'info');
             }
         } catch (error: unknown) {
-            if (request !== this.driveRequest) return;
-            console.error('Error loading server config after reset:', error);
-            showMessage(this.messageArea, 'Folder ID input cleared, but failed to load server default.', 'warning');
+            if (isStale()) return;
+            console.error('Error loading server configuration:', error);
+            if (reason === 'reset') {
+                showMessage(this.messageArea, 'Folder ID input cleared, but failed to load server default.', 'warning');
+            } else {
+                const message = error instanceof Error ? error.message : 'Failed to load server configuration.';
+                showMessage(this.messageArea, message, 'error');
+            }
         }
     }
 
