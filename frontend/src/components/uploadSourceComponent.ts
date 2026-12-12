@@ -1,5 +1,10 @@
 import { clearMessages, formatBytes, showMessage } from '../utils/utils.js';
 
+// Preview support is narrower than the set of formats FFmpeg can convert.
+const PREVIEW_TYPES = [
+    'video/mp4', 'video/webm', 'video/ogg', 'video/quicktime', 'video/x-m4v', 'video/x-matroska',
+] as const;
+
 /** Owns the local selection and its optional, silent first frame. */
 export class UploadSourceComponent {
     private readonly input: HTMLInputElement;
@@ -37,13 +42,7 @@ export class UploadSourceComponent {
             event.preventDefault();
             container.classList.remove('dragover');
             const file = event.dataTransfer?.files[0];
-            if (!file || this.input.matches(':disabled')) return;
-            // Browsers may not know the MIME type of formats FFmpeg can read.
-            if (file.type && !file.type.startsWith('video/')) {
-                showMessage(this.messages, `"${file.name}" does not look like a video file.`, 'error');
-                return;
-            }
-            this.select(file);
+            if (file) this.select(file);
         });
     }
 
@@ -52,6 +51,13 @@ export class UploadSourceComponent {
     }
 
     private select(file: File): void {
+        if (this.input.matches(':disabled')) return;
+        if (file.type && !file.type.startsWith('video/')) {
+            this.input.value = '';
+            showMessage(this.messages, `"${file.name}" does not look like a video file.`, 'error');
+            return;
+        }
+
         this.releasePreview();
         clearMessages(this.messages);
         this.selection = file;
@@ -65,7 +71,10 @@ export class UploadSourceComponent {
         this.details.querySelector('#source-format')!.textContent = extension?.toUpperCase() ?? 'Video';
         this.onChange();
 
-        if (URL.createObjectURL) {
+        const previewType = PREVIEW_TYPES.find(type => type === file.type);
+        if (previewType && URL.createObjectURL) {
+            // Only expose a video-typed blob URL. Keep the original file for upload.
+            const previewBlob = new Blob([file], { type: previewType });
             const video = document.createElement('video');
             video.muted = true;
             video.playsInline = true;
@@ -74,7 +83,7 @@ export class UploadSourceComponent {
             video.onerror = () => this.releasePreview();
             this.preview = video;
             this.details.prepend(video);
-            video.src = URL.createObjectURL(file);
+            video.src = URL.createObjectURL(previewBlob);
         }
         this.removeButton.focus({ preventScroll: true });
     }

@@ -36,6 +36,28 @@ describe('UploadSourceComponent', () => {
         container.dispatchEvent(event);
     }
 
+    it('rejects non-video input from the picker without replacing the current preview', () => {
+        const original = new File(['clip'], 'ocean.mp4', { type: 'video/mp4' });
+        choose(original);
+        choose(new File(['not a video'], 'document.mp4', { type: 'text/html' }));
+
+        expect(source.file).toBe(original);
+        expect(document.getElementById('message-area')?.textContent).toContain('document.mp4');
+        expect(URL.createObjectURL).toHaveBeenCalledTimes(1);
+        expect(revoke).not.toHaveBeenCalled();
+    });
+
+    it('keeps unknown formats available for conversion without creating a browser URL', () => {
+        const untyped = new File(['clip'], 'ocean.mp4');
+        drop(untyped);
+        expect(source.file).toBe(untyped);
+        const uncommon = new File(['clip'], 'ocean.mxf', { type: 'video/x-mxf' });
+        choose(uncommon);
+        expect(source.file).toBe(uncommon);
+        expect(container.querySelector('video')).toBeNull();
+        expect(URL.createObjectURL).not.toHaveBeenCalled();
+    });
+
     it('previews a local video without playing it, then releases it and restores the picker', () => {
         const file = new File(['abcd'], 'trip.final.Mp4', { type: 'video/mp4' });
         choose(file);
@@ -44,6 +66,9 @@ describe('UploadSourceComponent', () => {
         expect(container.querySelector('#upload-file-size')?.textContent).toBe('4 Bytes');
         expect(container.querySelector('#source-format')?.textContent).toBe('MP4');
         const preview = container.querySelector('video')!;
+        const [[blob]] = vi.mocked(URL.createObjectURL).mock.calls;
+        expect(blob).not.toBe(file);
+        expect(blob).toMatchObject({ type: 'video/mp4', size: file.size });
         expect(preview.muted).toBe(true);
         expect(preview.autoplay).toBe(false);
         expect(preview.src).toBe('blob:clip');
