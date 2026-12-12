@@ -62,6 +62,18 @@ describe('showMessage / clearMessages', () => {
         expect(container.classList.contains('sr-only')).toBe(false);
     });
 
+    it('fills mounted live regions without adding another role', () => {
+        container.innerHTML = '<div role="status"></div><div role="alert"></div>';
+        const [status, alert] = container.children;
+        showMessage(container, 'Broken', 'error');
+        expect(alert.textContent).toBe('Broken');
+        expect(container.querySelectorAll('[role]')).toHaveLength(2);
+        showMessage(container, 'Saved', 'success');
+        expect(status.textContent).toBe('Saved');
+        expect(alert.textContent).toBe('');
+        expect(container.querySelectorAll('[role]')).toHaveLength(2);
+    });
+
     it('replaces any previous message', () => {
         showMessage(container, 'First', 'info', 0);
         showMessage(container, 'Second', 'warning');

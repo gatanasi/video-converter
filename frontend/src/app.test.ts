@@ -194,12 +194,12 @@ describe('Video conversion page', () => {
         expect(messages.textContent).toBe('');
     });
 
-    it('returns to the previous source control when dismissing a failure received in Library', async () => {
+    it.each(['files', 'convert'])('ignores header focus on %s when dismissing a source failure', async tab => {
         vi.mocked(apiService.uploadAndConvert).mockResolvedValueOnce({ success: false });
         chooseFile();
         convert.click();
-        app.activateTab('files');
-        document.querySelector<HTMLButtonElement>('[data-tab=files]')!.focus();
+        app.activateTab(tab);
+        document.querySelector<HTMLButtonElement>(`[data-tab=${tab}]`)!.focus();
         await vi.waitFor(() => expect(switchSource.disabled).toBe(false));
         app.activateTab('convert');
         const remove = document.getElementById('upload-clear-btn')!;
