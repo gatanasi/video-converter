@@ -282,8 +282,7 @@ export class App {
         const options: ConversionOptions = this.conversionFormComponent.getConversionOptions();
 
         const videoCount = this.selectedDriveVideos.length;
-        const failures: string[] = [];
-        const conversionPromises = this.selectedDriveVideos.map(async video => {
+        const results = await Promise.all(this.selectedDriveVideos.map(async video => {
             const conversionData = {
                 fileId: video.id,
                 fileName: video.name,
@@ -295,20 +294,21 @@ export class App {
             };
             try {
                 const response = await apiService.convertFromDrive(conversionData);
-                if (!response.success) failures.push(`${video.name}: ${response.error || 'Unknown error'}`);
+                return response.success ? null : { video, reason: response.error || 'Unknown error' };
             } catch (error: unknown) {
                 const message = error instanceof Error ? error.message : 'Unknown error';
-                failures.push(`${video.name}: ${message}`);
                 console.error(`Drive conversion start error for ${video.name}:`, error);
+                return { video, reason: message };
             }
-        });
-        await Promise.all(conversionPromises);
+        }));
 
+        const failures = results.filter(result => result !== null);
         const started = videoCount - failures.length;
         const summary = `Started ${started} Drive conversion${started === 1 ? '' : 's'}.`;
         if (failures.length) {
+            const { video, reason } = failures[0];
             const result = `${summary} ${failures.length} failed.`;
-            this.showSubmissionFailure(`${result} ${failures[0]}`, result, started ? 'warning' : 'error');
+            this.showSubmissionFailure(`${result} ${video.name}: ${reason}`, result, started ? 'warning' : 'error');
         } else {
             showMessage(this.messageArea, `${summary} Track progress below.`, 'success');
         }
@@ -316,7 +316,7 @@ export class App {
         // Trigger active conversions refresh
         this.activeConversionsComponent.loadActiveConversions();
 
-        this.videoListComponent.deselectAllVideos();
+        this.videoListComponent.setSelection(failures.map(failure => failure.video));
     }
 
     async submitUploadConversion(): Promise<void> {

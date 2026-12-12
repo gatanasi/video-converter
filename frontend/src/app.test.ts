@@ -172,18 +172,41 @@ describe('Video conversion page', () => {
         expect(document.querySelector('#video-list')?.childElementCount).toBe(0);
     });
 
-    it('retains the failure reason in the Drive batch summary', async () => {
+    it('reports a partial batch in Library and retries only the failed Drive videos', async () => {
         switchSource.click();
         folder.value = 'abcdefghijk';
         vi.mocked(apiService.listVideos).mockResolvedValueOnce([
             { id: 'first', name: 'one.mp4' }, { id: 'second', name: 'two.webm' },
+            { id: 'third', name: 'three.mov' },
         ]);
         await app.loadVideosFromDrive();
         document.querySelector<HTMLButtonElement>('#select-all-btn')!.click();
-        vi.mocked(apiService.convertFromDrive).mockResolvedValueOnce({ success: false, error: 'Access denied' });
-        await app.submitDriveConversion();
+        const start = vi.mocked(apiService.convertFromDrive)
+            .mockResolvedValueOnce({ success: false, error: 'Access denied' })
+            .mockResolvedValueOnce({ success: true })
+            .mockRejectedValueOnce(new Error('Quota exceeded'));
+        convert.click();
+        app.activateTab('files');
+        expect(document.querySelector('#files-panel [role=status]')?.textContent).toContain('Starting Drive');
+        await vi.waitFor(() => expect(switchSource.disabled).toBe(false));
+        expect(document.querySelector('#files-panel [role=alert]')?.textContent).toContain('2 failed');
+        app.activateTab('convert');
         expect(feedback.querySelector('.warning')?.textContent).toContain('one.mp4: Access denied');
         expect(messages.textContent).toBe('');
+        expect(convert.textContent).toContain('Convert 2 to MOV');
+        expect(document.querySelector('.selection-counter')?.textContent).toBe('2 videos selected');
+        expect(document.querySelector<HTMLInputElement>('#header-checkbox')!.indeterminate).toBe(true);
+        expect(Array.from(document.querySelectorAll<HTMLElement>('tr.selected .video-checkbox:checked'),
+            box => box.dataset.id)).toEqual(['first', 'third']);
+        expect(document.querySelectorAll('.video-checkbox:checked')).toHaveLength(2);
+
+        start.mockClear();
+        convert.click();
+        await vi.waitFor(() => expect(switchSource.disabled).toBe(false));
+        expect(start.mock.calls.map(([request]) => request.fileId)).toEqual(['first', 'third']);
+        expect(document.querySelectorAll('.video-checkbox:checked')).toHaveLength(0);
+        expect(convert.disabled).toBe(true);
+        expect(feedback.textContent).toBe('');
     });
 
     it('keeps a failed batch visible when an earlier folder refresh fails late', async () => {
@@ -198,9 +221,11 @@ describe('Video conversion page', () => {
         const refresh = app.loadVideosFromDrive();
         vi.mocked(apiService.convertFromDrive).mockRejectedValueOnce(new Error('Quota exceeded'));
         convert.click();
-        await vi.waitFor(() => expect(convert.disabled).toBe(true));
+        await vi.waitFor(() => expect(switchSource.disabled).toBe(false));
         failRefresh(new Error('Old folder failure'));
         await refresh;
+        expect(convert.disabled).toBe(false);
+        expect(document.querySelectorAll('.video-checkbox:checked')).toHaveLength(1);
         expect(feedback.querySelector('.error')?.textContent).toContain('one.mp4: Quota exceeded');
         expect(document.querySelector<HTMLButtonElement>('#load-videos-btn')!.disabled).toBe(false);
     });
