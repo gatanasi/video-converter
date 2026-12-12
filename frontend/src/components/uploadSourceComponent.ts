@@ -1,5 +1,8 @@
 import { clearMessages, formatBytes, showMessage } from '../utils/utils.js';
 
+// Some video containers are registered outside video/*.
+const CONTAINER_TYPES = ['application/mxf', 'application/mp4', 'application/ogg'];
+
 // Preview support is narrower than the set of formats FFmpeg can convert.
 const PREVIEW_TYPES = [
     'video/mp4', 'video/webm', 'video/ogg', 'video/quicktime', 'video/x-m4v', 'video/x-matroska',
@@ -20,6 +23,7 @@ export class UploadSourceComponent {
         private readonly onChange: () => void,
     ) {
         this.input = container.querySelector('#file-upload')!;
+        this.input.accept = ['video/*', '.mxf', ...CONTAINER_TYPES].join(',');
         this.picker = container.querySelector('#upload-dropzone')!;
         this.details = container.querySelector('#upload-file-info')!;
         this.removeButton = container.querySelector('#upload-clear-btn')!;
@@ -59,7 +63,8 @@ export class UploadSourceComponent {
 
     private select(file: File, isDirectory = false): void {
         if (this.input.matches(':disabled')) return;
-        if (isDirectory || (file.type && !file.type.startsWith('video/'))) {
+        const isVideo = !file.type || file.type.startsWith('video/') || CONTAINER_TYPES.includes(file.type);
+        if (isDirectory || !isVideo) {
             this.input.value = '';
             showMessage(this.messages, `"${file.name}" does not look like a video file.`, 'error');
             return;

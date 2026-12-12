@@ -76,6 +76,21 @@ describe('UploadSourceComponent', () => {
         expect(URL.createObjectURL).not.toHaveBeenCalled();
     });
 
+    it.each([
+        ['ocean.mxf', 'application/mxf'],
+        ['ocean.mp4', 'application/mp4'],
+        ['ocean.ogv', 'application/ogg'],
+    ])('accepts %s for conversion from the picker and drop without a preview', (name, type) => {
+        const file = new File(['clip'], name, { type });
+        choose(file);
+        expect(source.file).toBe(file);
+        source.clear();
+        drop(file);
+        expect(source.file).toBe(file);
+        expect(URL.createObjectURL).not.toHaveBeenCalled();
+        expect(input.accept.split(',')).toContain(type);
+    });
+
     it('previews a local video without playing it, then releases it and restores the picker', () => {
         const file = new File(['abcd'], 'trip.final.Mp4', { type: 'video/mp4' });
         choose(file);
