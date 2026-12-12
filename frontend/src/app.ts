@@ -269,9 +269,8 @@ export class App {
             0 // Don't auto-hide this initial message
         );
 
-        let successCount = 0;
-        let failCount = 0;
-        const conversionPromises = this.selectedDriveVideos.map(video => {
+        const failures: string[] = [];
+        const conversionPromises = this.selectedDriveVideos.map(async video => {
             const conversionData = {
                 fileId: video.id,
                 fileName: video.name,
@@ -281,61 +280,30 @@ export class App {
                 reverseVideo: options.reverseVideo,
                 removeSound: options.removeSound
             };
-            return apiService.convertFromDrive(conversionData)
-                .then(response => {
-                    if (response.success) {
-                        successCount++;
-                    } else {
-                        failCount++;
-                        showMessage(
-                            this.messageArea,
-                            `Drive conversion failed for ${video.name}: ${response.error || 'Unknown error'}`,
-                            'error'
-                        );
-                    }
-                })
-                .catch((error: unknown) => {
-                    failCount++;
-                    const errorMessage = error instanceof Error ? error.message : 'Unknown error';
-                    showMessage(
-                        this.messageArea,
-                        `Error starting Drive conversion for ${video.name}: ${errorMessage}`,
-                        'error'
-                    );
-                    console.error(`Drive conversion start error for ${video.name}:`, error);
-                });
+            try {
+                const response = await apiService.convertFromDrive(conversionData);
+                if (!response.success) failures.push(`${video.name}: ${response.error || 'Unknown error'}`);
+            } catch (error: unknown) {
+                const message = error instanceof Error ? error.message : 'Unknown error';
+                failures.push(`${video.name}: ${message}`);
+                console.error(`Drive conversion start error for ${video.name}:`, error);
+            }
         });
-
-        // Wait for all conversion requests to be sent
         await Promise.all(conversionPromises);
 
-        // Show summary message
-        if (failCount === 0 && successCount > 0) {
-            showMessage(
-                this.messageArea,
-                `Successfully started ${successCount} Drive conversion${successCount > 1 ? 's' : ''}. See progress above.`,
-                'success'
-            );
-        } else if (successCount > 0) {
-            showMessage(
-                this.messageArea,
-                `Started ${successCount} Drive conversion${successCount > 1 ? 's' : ''}, but ${failCount} failed to start. See progress/errors above.`,
-                'warning'
-            );
+        const started = videoCount - failures.length;
+        const summary = `Started ${started} Drive conversion${started === 1 ? '' : 's'}.`;
+        if (failures.length) {
+            showMessage(this.messageArea, `${summary} ${failures.length} failed. ${failures[0]}`,
+                started ? 'warning' : 'error');
         } else {
-            showMessage(
-                this.messageArea,
-                `Failed to start any Drive conversions. See errors above.`,
-                'error'
-            );
+            showMessage(this.messageArea, `${summary} Track progress below.`, 'success');
         }
 
         // Trigger active conversions refresh
         this.activeConversionsComponent.loadActiveConversions();
 
-        // Clear selection and bring the progress section into view
         this.videoListComponent.deselectAllVideos();
-        window.scrollTo({ top: 0, behavior: 'auto' });
     }
 
     async submitUploadConversion(): Promise<void> {
@@ -376,7 +344,7 @@ export class App {
             if (response.success) {
                 showMessage(
                     this.messageArea,
-                    `Successfully started conversion for ${file.name}. See progress above.`,
+                    `Converting ${file.name}. Track progress below.`,
                     'success'
                 );
                 // Trigger active conversions refresh
@@ -400,8 +368,6 @@ export class App {
             console.error(`Upload/conversion start error for ${file.name}:`, error);
         } finally {
             this.resetUploadProgress();
-
-            window.scrollTo({ top: 0, behavior: 'auto' });
         }
     }
 

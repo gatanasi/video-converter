@@ -49,6 +49,7 @@
 
   .dropzone strong {
     font-size: 1.5rem;
+    line-height: 1.15;
     letter-spacing: -0.045em;
   }
 

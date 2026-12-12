@@ -71,6 +71,7 @@ describe('Video conversion page', () => {
         expect(apiService.uploadAndConvert).toHaveBeenLastCalledWith(file,
             expect.objectContaining({ targetFormat: 'mp4', removeSound: true }), expect.any(Function));
         expect(document.querySelector<HTMLElement>('#upload-file-info')?.hidden).toBe(true);
+        expect(window.scrollTo).not.toHaveBeenCalled();
     });
 
     it('switches to a Drive batch, submits both videos and returns to an empty device picker', async () => {
@@ -94,10 +95,31 @@ describe('Video conversion page', () => {
         expect(document.querySelectorAll('.video-checkbox:checked')).toHaveLength(2);
         await vi.waitFor(() => expect(convert.disabled).toBe(true));
         expect(apiService.convertFromDrive).toHaveBeenCalledTimes(2);
+        expect(window.scrollTo).not.toHaveBeenCalled();
         switchSource.click();
         expect(switchSource.getAttribute('aria-pressed')).toBe('false');
         expect(document.querySelector<HTMLElement>('#upload-dropzone')?.hidden).toBe(false);
         expect(document.querySelector('#video-list')?.childElementCount).toBe(0);
+    });
+
+    it('retains the failure reason in the Drive batch summary', async () => {
+        switchSource.click();
+        folder.value = 'abcdefghijk';
+        vi.mocked(apiService.listVideos).mockResolvedValueOnce([
+            { id: 'first', name: 'one.mp4' }, { id: 'second', name: 'two.webm' },
+        ]);
+        await app.loadVideosFromDrive();
+        document.querySelector<HTMLButtonElement>('#select-all-btn')!.click();
+        vi.mocked(apiService.convertFromDrive).mockResolvedValueOnce({ success: false, error: 'Access denied' });
+        await app.submitDriveConversion();
+        expect(document.querySelector('#message-area .warning')?.textContent).toContain('one.mp4: Access denied');
+    });
+
+    it('keeps shared progress after the controls on both pages', () => {
+        const progress = document.querySelector('main > #active-conversions')!;
+        for (const panel of document.querySelectorAll('.tab-panel')) {
+            expect(panel.compareDocumentPosition(progress) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+        }
     });
 
     it('preserves the current clip on a round trip through the Library', () => {

@@ -60,7 +60,7 @@ describe('showMessage / clearMessages', () => {
         showMessage(container, 'First', 'info', 0);
         showMessage(container, 'Second', 'warning');
         expect(container.querySelectorAll('.message')).toHaveLength(1);
-        expect(container.textContent).toBe('Second');
+        expect(container.querySelector('.message')?.textContent).toBe('Second');
     });
 
     it('auto-hides info and success messages after the timeout', () => {
@@ -69,6 +69,13 @@ describe('showMessage / clearMessages', () => {
         vi.advanceTimersByTime(3000);
         expect(container.querySelector('.message')).toBeNull();
         expect(container.classList.contains('hidden')).toBe(true);
+    });
+
+    it('lets the user dismiss a persistent error', () => {
+        showMessage(container, 'Error', 'error');
+        container.querySelector<HTMLButtonElement>('button[aria-label="Dismiss message"]')!.click();
+        expect(container.classList.contains('hidden')).toBe(true);
+        expect(container.children).toHaveLength(0);
     });
 
     it('keeps error messages until cleared', () => {
