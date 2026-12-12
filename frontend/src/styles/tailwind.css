@@ -122,6 +122,10 @@
     justify-content: space-between;
   }
 
+  .header-actions {
+    flex-shrink: 0;
+  }
+
   .brand {
     font: 850 1.4375rem/1.05 var(--font-display);
     letter-spacing: -0.06em;
@@ -228,10 +232,6 @@
     .brand {
       max-width: 7rem;
       font-size: 1rem;
-    }
-
-    .header-actions {
-      flex-shrink: 0;
     }
   }
 
@@ -555,7 +555,7 @@
 
   #source-messages {
     grid-area: 2 / 1 / auto / -1;
-    margin: var(--gutter) var(--gutter) 0;
+    margin: var(--gutter) var(--gutter) 0.5rem;
   }
 
   @media (max-width: 645px) {
