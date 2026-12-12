@@ -28,20 +28,21 @@ func requireFFmpeg(t *testing.T) {
 
 // makeClip writes a 1-second test clip to dir and returns its path. audioEncoder selects
 // the audio encoder ("" for no audio track), and outputArgs go just before the output
-// path. WebM clips get VP8 video, which WebM requires; the other containers get FFmpeg's
-// built-in MPEG-4 Part 2 encoder, which they all accept.
+// path. Fixtures use only encoders built into FFmpeg itself (mpeg4, aac, and the
+// experimental vorbis and opus), never optional external libraries such as libvorbis,
+// which builds like Homebrew's omit. So a fixture error is a real failure on any build.
+// Vorbis and Opus clips go in Matroska rather than WebM, because WebM requires VP8, VP9
+// or AV1 video, which FFmpeg has no built-in encoder for.
 func makeClip(t *testing.T, dir, name, audioEncoder string, outputArgs ...string) string {
 	t.Helper()
 	path := filepath.Join(dir, name)
-	videoEncoder := "mpeg4"
-	if filepath.Ext(name) == ".webm" {
-		videoEncoder = "libvpx"
-	}
 	args := []string{"-y", "-v", "error", "-f", "lavfi", "-i", "testsrc=d=1:s=320x240"}
 	if audioEncoder != "" {
-		args = append(args, "-f", "lavfi", "-i", "sine=d=1", "-c:a", audioEncoder)
+		args = append(args, "-f", "lavfi", "-i", "sine=d=1",
+			"-ac", "2", // The built-in vorbis encoder only supports stereo
+			"-c:a", audioEncoder, "-strict", "experimental")
 	}
-	args = append(args, "-c:v", videoEncoder)
+	args = append(args, "-c:v", "mpeg4")
 	args = append(args, outputArgs...)
 	args = append(args, path)
 	out, err := exec.Command("ffmpeg", args...).CombinedOutput()
@@ -94,8 +95,8 @@ func TestProbeMedia(t *testing.T) {
 		outputArgs   []string
 		expected     []string
 	}{
-		{"Vorbis", "vorbis.webm", "libvorbis", nil, []string{"vorbis"}},
-		{"No audio", "silent.webm", "", nil, []string{}},
+		{"Vorbis", "vorbis.mkv", "vorbis", nil, []string{"vorbis"}},
+		{"No audio", "silent.mkv", "", nil, []string{}},
 		// ReplayGain tags become audio side data, which made CSV output read "aac,".
 		{"AAC with side data", "replaygain.mp4", "aac",
 			[]string{"-movflags", "use_metadata_tags", "-metadata", "replaygain_track_gain=-5.0 dB"},
@@ -114,7 +115,7 @@ func TestProbeMedia(t *testing.T) {
 	}
 
 	t.Run("Missing file", func(t *testing.T) {
-		_, err := probeMedia(filepath.Join(dir, "missing.webm"))
+		_, err := probeMedia(filepath.Join(dir, "missing.mkv"))
 		assert.Error(t, err)
 	})
 }
@@ -127,25 +128,24 @@ func TestConvertVideo_KeepSoundProducesAppleCompatibleAudio(t *testing.T) {
 
 	tests := []struct {
 		name         string
-		input        string
 		audioEncoder string
 		targetFormat string
 		wantAudio    []string
 		wantCopy     bool // the source audio must be stream-copied, not re-encoded
 	}{
-		{"Vorbis to MP4", "in.webm", "libvorbis", "mp4", []string{"aac"}, false},
-		{"Vorbis to MOV", "in.webm", "libvorbis", "mov", []string{"aac"}, false},
-		{"Opus to MP4", "in.webm", "libopus", "mp4", []string{"aac"}, false},
-		{"Opus to MOV", "in.webm", "libopus", "mov", []string{"aac"}, false},
-		{"AAC to MP4", "in.mkv", "aac", "mp4", []string{"aac"}, true},
-		{"AAC to MOV", "in.mkv", "aac", "mov", []string{"aac"}, true},
-		{"No audio to MP4", "in.webm", "", "mp4", []string{}, false},
+		{"Vorbis to MP4", "vorbis", "mp4", []string{"aac"}, false},
+		{"Vorbis to MOV", "vorbis", "mov", []string{"aac"}, false},
+		{"Opus to MP4", "opus", "mp4", []string{"aac"}, false},
+		{"Opus to MOV", "opus", "mov", []string{"aac"}, false},
+		{"AAC to MP4", "aac", "mp4", []string{"aac"}, true},
+		{"AAC to MOV", "aac", "mov", []string{"aac"}, true},
+		{"No audio to MP4", "", "mp4", []string{}, false},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			dir := t.TempDir()
-			input := makeClip(t, dir, tt.input, tt.audioEncoder)
+			input := makeClip(t, dir, "in.mkv", tt.audioEncoder)
 			output := filepath.Join(dir, "out."+tt.targetFormat)
 
 			// Hash before converting: convertVideo deletes the input on success.
