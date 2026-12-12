@@ -142,13 +142,10 @@ export class VideoListComponent {
             this.toggleSelection(video.id, target.checked, row);
         });
 
-        // Allow clicking anywhere on the row (except checkbox cell) to toggle
+        // Delegate to the checkbox so a disabled fieldset also locks row clicks.
         row.addEventListener('click', (e: MouseEvent) => {
-            if ((e.target as HTMLElement).closest('.video-select')) return; // Ignore clicks on the checkbox cell itself
-            if (checkbox) {
-                checkbox.checked = !checkbox.checked;
-                this.toggleSelection(video.id, checkbox.checked, row);
-            }
+            if ((e.target as HTMLElement).closest('.video-select')) return;
+            checkbox?.click();
         });
 
         return row;

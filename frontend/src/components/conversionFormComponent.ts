@@ -1,59 +1,50 @@
-import { ConversionOptions, Container } from '../types';
+import { ConversionOptions, ConversionQuality } from '../types';
 
-/**
- * Conversion Form Component - Renders the conversion options.
- * Submission is handled by App separately for the Drive and Upload sources.
- */
+/** Keep the visible action and the submitted options tied to the same native controls. */
 export class ConversionFormComponent {
-    private container: HTMLElement;
+    private readonly format: HTMLSelectElement;
+    private readonly quality: HTMLSelectElement;
+    private readonly reverse: HTMLInputElement;
+    private readonly mute: HTMLInputElement;
+    private readonly button: HTMLButtonElement;
+    private readonly label: HTMLElement;
+    private count = 0;
 
-    constructor(options: Container) {
-        this.container = options.container;
-        this.createForm();
+    constructor(private readonly fields: HTMLFieldSetElement) {
+        this.format = fields.querySelector('#target-format')!;
+        this.quality = fields.querySelector('#conversion-quality')!;
+        this.reverse = fields.querySelector('#reverse-video')!;
+        this.mute = fields.querySelector('#remove-sound')!;
+        this.button = fields.querySelector('#convert-btn')!;
+        this.label = this.button.querySelector('span')!;
+        this.format.addEventListener('change', () => this.updateAction());
+        this.updateAction();
     }
 
-    createForm(): void {
-        const form = document.createElement('form');
-        form.className = 'conversion-form';
-        form.innerHTML = `
-            <div class="conversion-select-group">
-                <div class="field">
-                    <label for="target-format">Target format</label>
-                    <select id="target-format" class="form-control">
-                        <option value="mov">MOV (H.265)</option>
-                        <option value="mp4">MP4 (H.265)</option>
-                    </select>
-                </div>
-                <div class="field">
-                    <label for="conversion-quality">Quality</label>
-                    <select id="conversion-quality" class="form-control">
-                        <option value="default">Default (CRF 22 · slow)</option>
-                        <option value="high">High (CRF 20 · slower)</option>
-                        <option value="fast">Fast (CRF 23 · medium)</option>
-                    </select>
-                </div>
-            </div>
-            <div class="form-options">
-                <label class="checkbox-container">
-                    <input type="checkbox" id="reverse-video">
-                    Reverse video
-                </label>
-                <label class="checkbox-container">
-                    <input type="checkbox" id="remove-sound" checked>
-                    Remove sound
-                </label>
-            </div>
-        `;
-
-        this.container.appendChild(form);
+    setSelectionCount(count: number): void {
+        this.count = count;
+        this.updateAction();
     }
 
-    /** Helper method for App.ts to get current options */
+    setBusy(message: string | null): void {
+        this.fields.disabled = message !== null;
+        if (message) this.label.textContent = message;
+        else this.updateAction();
+    }
+
+    private updateAction(): void {
+        if (this.fields.disabled) return;
+        this.button.disabled = this.count === 0;
+        const quantity = this.count > 1 ? ` ${this.count}` : '';
+        this.label.textContent = `Convert${quantity} to ${this.format.value.toUpperCase()}`;
+    }
+
     getConversionOptions(): ConversionOptions {
-        const targetFormat = (this.container.querySelector('#target-format') as HTMLSelectElement).value;
-        const quality = (this.container.querySelector('#conversion-quality') as HTMLSelectElement).value as ConversionOptions['quality'];
-        const reverseVideo = (this.container.querySelector('#reverse-video') as HTMLInputElement).checked;
-        const removeSound = (this.container.querySelector('#remove-sound') as HTMLInputElement).checked;
-        return { targetFormat, quality, reverseVideo, removeSound };
+        return {
+            targetFormat: this.format.value,
+            quality: this.quality.value as ConversionQuality,
+            reverseVideo: this.reverse.checked,
+            removeSound: this.mute.checked,
+        };
     }
 }

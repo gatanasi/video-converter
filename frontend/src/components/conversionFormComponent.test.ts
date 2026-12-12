@@ -1,27 +1,23 @@
 import { beforeEach, describe, expect, it } from 'vitest';
+import { loadPage } from '../test/loadPage';
 import { ConversionFormComponent } from './conversionFormComponent';
 
 describe('ConversionFormComponent', () => {
-    let container: HTMLElement;
-    let messageContainer: HTMLElement;
+    let container: HTMLFieldSetElement;
     let component: ConversionFormComponent;
+    let button: HTMLButtonElement;
 
     beforeEach(() => {
-        document.body.innerHTML = '';
-        container = document.createElement('div');
-        messageContainer = document.createElement('div');
-        document.body.append(container, messageContainer);
-        component = new ConversionFormComponent({ container, messageContainer });
+        loadPage();
+        container = document.querySelector('#conversion-options-section')!;
+        button = container.querySelector('#convert-btn')!;
+        component = new ConversionFormComponent(container);
     });
 
-    it('renders format, quality and toggle options', () => {
-        expect(container.querySelector('#target-format')).not.toBeNull();
-        expect(container.querySelector('#conversion-quality')).not.toBeNull();
-        expect(container.querySelector('#reverse-video')).not.toBeNull();
-        expect(container.querySelector('#remove-sound')).not.toBeNull();
-    });
-
-    it('returns the default options (MOV, default quality, sound removed)', () => {
+    it('uses a disabled action and the existing default options until a video is selected', () => {
+        expect(container.querySelector('legend')?.textContent).toBe('Video and output settings');
+        expect(button.disabled).toBe(true);
+        expect(button.textContent).toContain('Convert to MOV');
         expect(component.getConversionOptions()).toEqual({
             targetFormat: 'mov',
             quality: 'default',
@@ -30,17 +26,34 @@ describe('ConversionFormComponent', () => {
         });
     });
 
-    it('reflects user changes in the returned options', () => {
-        (container.querySelector('#target-format') as HTMLSelectElement).value = 'mp4';
-        (container.querySelector('#conversion-quality') as HTMLSelectElement).value = 'high';
-        (container.querySelector('#reverse-video') as HTMLInputElement).checked = true;
-        (container.querySelector('#remove-sound') as HTMLInputElement).checked = false;
+    it('reflects the output choice in the action and keeps API values unchanged', () => {
+        const format = container.querySelector<HTMLSelectElement>('#target-format')!;
+        component.setSelectionCount(1);
+        format.value = 'mp4';
+        format.dispatchEvent(new Event('change'));
+        container.querySelector<HTMLSelectElement>('#conversion-quality')!.value = 'high';
+        container.querySelector<HTMLInputElement>('#reverse-video')!.checked = true;
+        container.querySelector<HTMLInputElement>('#remove-sound')!.checked = false;
 
+        expect(button.disabled).toBe(false);
+        expect(button.textContent).toContain('Convert to MP4');
         expect(component.getConversionOptions()).toEqual({
             targetFormat: 'mp4',
             quality: 'high',
             reverseVideo: true,
             removeSound: false,
         });
+    });
+
+    it('locks settings while submitting and restores the current batch count and format', () => {
+        component.setSelectionCount(3);
+        component.setBusy('Starting…');
+        expect(button.matches(':disabled')).toBe(true);
+        expect(button.textContent).toContain('Starting…');
+        component.setBusy(null);
+        expect(button.matches(':disabled')).toBe(false);
+        expect(button.textContent).toContain('Convert 3 to MOV');
+        component.setSelectionCount(0);
+        expect(button.disabled).toBe(true);
     });
 });

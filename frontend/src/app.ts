@@ -9,11 +9,12 @@ import { ActiveConversionsComponent } from './components/activeConversionsCompon
 import { ConversionFormComponent } from './components/conversionFormComponent.js';
 import { FileListComponent } from './components/fileListComponent.js';
 import { VideoListComponent } from './components/videoListComponent.js';
-import { showMessage, clearMessages, formatBytes } from './utils/utils.js';
+import { UploadSourceComponent } from './components/uploadSourceComponent.js';
+import { showMessage, clearMessages } from './utils/utils.js';
 import { ThemeController } from './theme.js';
 import { Video, ConversionOptions } from './types';
 
-class App {
+export class App {
     // DOM Element References
     private messageArea: HTMLElement;
     private activeConversionsContainer: HTMLElement;
@@ -22,7 +23,7 @@ class App {
     private fileListContainer: HTMLElement;
 
     // Source Selection
-    private sourceRadioButtons: NodeListOf<HTMLInputElement>;
+    private switchSourceBtn: HTMLButtonElement;
     private driveSourceSection: HTMLElement;
     private uploadSourceSection: HTMLElement;
     private driveVideoListSection: HTMLElement;
@@ -32,22 +33,11 @@ class App {
     private loadVideosBtn: HTMLButtonElement;
     private resetFolderIdBtn: HTMLButtonElement;
     private videoListContainer: HTMLElement;
-    private driveConvertBtn: HTMLButtonElement;
 
-    // Upload elements
-    private uploadDropzone: HTMLElement;
-    private fileUploadInput: HTMLInputElement;
-    private uploadConvertBtn: HTMLButtonElement;
-    private uploadClearBtn: HTMLButtonElement;
-    private uploadFileInfo: HTMLElement;
-    private uploadFileName: HTMLElement;
-    private uploadFileSize: HTMLElement;
+    // Upload progress
     private uploadProgressContainer: HTMLElement;
     private uploadProgressBar: HTMLElement;
     private uploadProgressPercent: HTMLElement;
-
-    // Conversion Options
-    private conversionFormContainer: HTMLElement;
 
     // Theme toggle
     private themeController: ThemeController;
@@ -55,13 +45,14 @@ class App {
     // Component Instances
     private activeConversionsComponent!: ActiveConversionsComponent;
     private fileListComponent!: FileListComponent;
+    private uploadSource!: UploadSourceComponent;
     private conversionFormComponent!: ConversionFormComponent;
     private videoListComponent!: VideoListComponent;
 
     // State
-    private selectedDriveVideos: Video[];
-    private selectedUploadFile: File | null;
-    private currentVideoSource: 'drive' | 'upload';
+    private selectedDriveVideos: Video[] = [];
+    private driveRequest = 0;
+    private currentVideoSource: 'drive' | 'upload' = 'upload';
     private currentTab: string | null = null;
     private appAbortController: AbortController = new AbortController();
 
@@ -73,7 +64,7 @@ class App {
         this.fileListContainer = document.getElementById('file-list')!;
 
         // Source Selection
-        this.sourceRadioButtons = document.querySelectorAll('input[name="videoSource"]');
+        this.switchSourceBtn = document.querySelector<HTMLButtonElement>('#switch-source')!;
         this.driveSourceSection = document.getElementById('drive-source-section')!;
         this.uploadSourceSection = document.getElementById('upload-source-section')!;
         this.driveVideoListSection = document.getElementById('drive-video-list-section')!;
@@ -83,28 +74,10 @@ class App {
         this.loadVideosBtn = document.getElementById('load-videos-btn') as HTMLButtonElement;
         this.resetFolderIdBtn = document.getElementById('reset-folder-id-btn') as HTMLButtonElement;
         this.videoListContainer = document.getElementById('video-list')!;
-        this.driveConvertBtn = document.getElementById('drive-convert-btn') as HTMLButtonElement;
 
-        // Upload elements
-        this.uploadDropzone = document.getElementById('upload-dropzone')!;
-        this.fileUploadInput = document.getElementById('file-upload') as HTMLInputElement;
-        this.uploadConvertBtn = document.getElementById('upload-convert-btn') as HTMLButtonElement;
-        this.uploadClearBtn = document.getElementById('upload-clear-btn') as HTMLButtonElement;
-        this.uploadFileInfo = document.getElementById('upload-file-info')!;
-        this.uploadFileName = document.getElementById('upload-file-name')!;
-        this.uploadFileSize = document.getElementById('upload-file-size')!;
         this.uploadProgressContainer = document.getElementById('upload-progress-container')!;
         this.uploadProgressBar = document.getElementById('upload-progress-bar')!;
         this.uploadProgressPercent = document.getElementById('upload-progress-percent')!;
-
-        // Conversion Options
-        this.conversionFormContainer = document.getElementById('conversion-options-section')!;
-
-        this.selectedDriveVideos = [];
-        this.selectedUploadFile = null;
-        // Browsers may restore the checked radio across reloads - honour it
-        const checkedSource = document.querySelector<HTMLInputElement>('input[name="videoSource"]:checked');
-        this.currentVideoSource = checkedSource?.value === 'drive' ? 'drive' : 'upload';
 
         this.initComponents();
         this.setupEventListeners();
@@ -114,7 +87,6 @@ class App {
         const initialHash = window.location.hash.slice(1);
         this.activateTab(this.getTabFromHash(initialHash));
 
-        this.updateSourceVisibility();
         this.themeController = new ThemeController(
             document.getElementById('theme-toggle') as HTMLButtonElement | null
         );
@@ -139,11 +111,12 @@ class App {
             messageContainer: this.messageArea
         });
 
-        // Conversion form component (for 'convert' tab)
-        this.conversionFormComponent = new ConversionFormComponent({
-            container: this.conversionFormContainer,
-            messageContainer: this.messageArea,
-        });
+        this.conversionFormComponent = new ConversionFormComponent(
+            document.querySelector<HTMLFieldSetElement>('#conversion-options-section')!
+        );
+        this.uploadSource = new UploadSourceComponent(
+            this.uploadSourceSection, this.messageArea, () => this.updateSelection()
+        );
 
         // Video list component (for 'convert' tab)
         this.videoListComponent = new VideoListComponent({
@@ -151,7 +124,7 @@ class App {
             messageContainer: this.messageArea,
             onSelectVideos: (selectedVideos: Video[]) => {
                 this.selectedDriveVideos = selectedVideos;
-                this.updateDriveConvertButtonState();
+                this.updateSelection();
             }
         });
     }
@@ -160,7 +133,7 @@ class App {
         this.loadVideosBtn.addEventListener('click', () => this.loadVideosFromDrive());
         this.resetFolderIdBtn.addEventListener('click', () => this.handleResetFolderId());
 
-        this.folderIdInput.addEventListener('keypress', (e: KeyboardEvent) => {
+        this.folderIdInput.addEventListener('keydown', (e: KeyboardEvent) => {
             if (e.key === 'Enter') {
                 e.preventDefault();
                 this.loadVideosFromDrive();
@@ -183,127 +156,63 @@ class App {
             this.activateTab(this.getTabFromHash(hash));
         }, { signal: this.appAbortController.signal });
 
-        // Source selection listener
-        this.sourceRadioButtons.forEach(radio => {
-            radio.addEventListener('change', (e: Event) => this.handleSourceChange(e));
-        });
-
-        // Upload listeners
-        this.fileUploadInput.addEventListener('change', () => this.handleFileSelection());
-        this.uploadConvertBtn.addEventListener('click', () => this.submitUploadConversion());
-        this.uploadClearBtn.addEventListener('click', (e: MouseEvent) => {
-            e.preventDefault();
-            this.clearSelectedUploadFile();
-        });
-        this.setupDropzone();
-
-        // Drive conversion listener
-        this.driveConvertBtn.addEventListener('click', () => this.submitDriveConversion());
-    }
-
-    /** Wire drag & drop onto the upload dropzone. The file input handles click/keyboard. */
-    private setupDropzone(): void {
-        const setDragover = (active: boolean) => {
-            this.uploadDropzone.classList.toggle('dragover', active);
-        };
-
-        ['dragenter', 'dragover'].forEach(eventName => {
-            this.uploadDropzone.addEventListener(eventName, (e: Event) => {
-                e.preventDefault();
-                setDragover(true);
-            });
-        });
-
-        ['dragleave', 'drop'].forEach(eventName => {
-            this.uploadDropzone.addEventListener(eventName, (e: Event) => {
-                e.preventDefault();
-                setDragover(false);
-            });
-        });
-
-        this.uploadDropzone.addEventListener('drop', (e: Event) => {
-            const dragEvent = e as DragEvent;
-            const file = dragEvent.dataTransfer?.files?.[0];
-            if (!file) return;
-
-            if (!file.type.startsWith('video/')) {
-                showMessage(this.messageArea, `"${file.name}" does not look like a video file.`, 'error');
-                return;
-            }
-
-            // Reflect the dropped file in the input so the rest of the flow stays unchanged
-            const transfer = new DataTransfer();
-            transfer.items.add(file);
-            this.fileUploadInput.files = transfer.files;
-            this.handleFileSelection();
-        });
+        this.switchSourceBtn.addEventListener('click', () => this.switchSource());
+        document.getElementById('convert-btn')!.addEventListener('click', () => this.submitConversion());
     }
 
     private getTabFromHash(hash: string): string {
         return hash === 'files' ? 'files' : 'convert';
     }
 
-    // Handle change in video source selection
-    handleSourceChange(event: Event): void {
-        const target = event.target as HTMLInputElement;
-        this.currentVideoSource = target.value as 'drive' | 'upload';
-        this.updateSourceVisibility();
-        clearMessages(this.messageArea);
+    private switchSource(): void {
+        this.currentVideoSource = this.currentVideoSource === 'upload' ? 'drive' : 'upload';
         if (this.currentVideoSource === 'drive') {
-            // Reset upload state if switching to drive
-            this.clearSelectedUploadFile();
+            this.uploadSource.clear();
         } else {
-            // Reset drive state if switching to upload
-            this.videoListComponent.clear();
-            this.selectedDriveVideos = [];
-            this.updateDriveConvertButtonState();
+            this.clearDriveSelection();
         }
+        clearMessages(this.messageArea);
+        this.updateSourceVisibility();
+        if (this.currentVideoSource === 'drive') this.folderIdInput.focus();
     }
 
-    // Show/hide sections based on the selected source
-    updateSourceVisibility(): void {
+    private clearDriveSelection(): void {
+        // A previous folder response must not repopulate a reset or reopened source.
+        this.driveRequest++;
+        this.loadVideosBtn.disabled = false;
+        this.loadVideosBtn.textContent = 'Load videos';
+        this.videoListComponent.clear();
+        this.selectedDriveVideos = [];
+        this.updateSelection();
+    }
+
+    private updateSourceVisibility(): void {
         const isDrive = this.currentVideoSource === 'drive';
         this.driveSourceSection.classList.toggle('hidden', !isDrive);
         this.driveVideoListSection.classList.toggle('hidden', !isDrive);
         this.uploadSourceSection.classList.toggle('hidden', isDrive);
-
-        // Show the call-to-action that matches the selected source
-        this.driveConvertBtn.classList.toggle('hidden', !isDrive);
-        this.uploadConvertBtn.classList.toggle('hidden', isDrive);
-
-        // Ensure conversion options are always visible on this tab
-        this.conversionFormContainer.classList.remove('hidden');
+        this.switchSourceBtn.classList.toggle('use-device', isDrive);
+        this.switchSourceBtn.querySelector('span')!.textContent = isDrive ? 'This device' : 'Google Drive';
     }
 
-    // Update Drive Convert Button based on selection
-    updateDriveConvertButtonState(): void {
-        const count = this.selectedDriveVideos.length;
-        this.driveConvertBtn.disabled = count === 0;
-        this.driveConvertBtn.textContent = count > 1 ? `Convert ${count} selected videos` : 'Convert selected video';
+    private updateSelection(): void {
+        const count = this.currentVideoSource === 'drive'
+            ? this.selectedDriveVideos.length
+            : Number(this.uploadSource.file !== null);
+        this.conversionFormComponent.setSelectionCount(count);
     }
 
-    // Sync UI with the currently selected upload file (or lack thereof)
-    handleFileSelection(): void {
-        const file = this.fileUploadInput.files?.[0];
-
-        this.resetUploadProgress();
-
-        if (file) {
-            this.selectedUploadFile = file;
-            this.uploadFileName.textContent = file.name;
-            this.uploadFileSize.textContent = formatBytes(file.size);
-            this.uploadFileInfo.classList.remove('hidden');
-            this.uploadConvertBtn.disabled = false;
-        } else {
-            this.selectedUploadFile = null;
-            this.uploadFileInfo.classList.add('hidden');
-            this.uploadConvertBtn.disabled = true;
+    private async submitConversion(): Promise<void> {
+        const isDrive = this.currentVideoSource === 'drive';
+        this.switchSourceBtn.disabled = true;
+        this.conversionFormComponent.setBusy(isDrive ? 'Starting…' : 'Uploading…');
+        try {
+            if (isDrive) await this.submitDriveConversion();
+            else await this.submitUploadConversion();
+        } finally {
+            this.switchSourceBtn.disabled = false;
+            this.conversionFormComponent.setBusy(null);
         }
-    }
-
-    private clearSelectedUploadFile(): void {
-        this.fileUploadInput.value = '';
-        this.handleFileSelection();
     }
 
     async loadConfigAndInitialData(): Promise<void> {
@@ -331,24 +240,28 @@ class App {
             return;
         }
 
-        // Show loading state
+        const request = ++this.driveRequest;
         this.loadVideosBtn.disabled = true;
         this.loadVideosBtn.textContent = 'Loading…';
         showMessage(this.messageArea, 'Loading videos from Google Drive...', 'info', 0); // Don't auto-hide
 
         try {
             const videos: Video[] = await apiService.listVideos(folderId);
+            if (request !== this.driveRequest) return;
             this.videoListComponent.displayVideos(videos);
             this.selectedDriveVideos = []; // Reset selection when loading new videos
-            this.updateDriveConvertButtonState();
+            this.updateSelection();
             clearMessages(this.messageArea);
         } catch (error: unknown) {
+            if (request !== this.driveRequest) return;
             console.error('Error loading videos:', error);
             const errorMessage = error instanceof Error ? error.message : 'Unknown error';
             showMessage(this.messageArea, `Failed to load videos: ${errorMessage}`, 'error');
         } finally {
-            this.loadVideosBtn.disabled = false;
-            this.loadVideosBtn.textContent = 'Load videos';
+            if (request === this.driveRequest) {
+                this.loadVideosBtn.disabled = false;
+                this.loadVideosBtn.textContent = 'Load videos';
+            }
         }
     }
 
@@ -362,11 +275,6 @@ class App {
         }
 
         const options: ConversionOptions = this.conversionFormComponent.getConversionOptions();
-
-        // Disable button and show processing state
-        this.driveConvertBtn.disabled = true;
-        this.driveConvertBtn.classList.add('button-pulse');
-        this.driveConvertBtn.textContent = 'Starting…';
 
         const videoCount = this.selectedDriveVideos.length;
         showMessage(
@@ -416,10 +324,6 @@ class App {
         // Wait for all conversion requests to be sent
         await Promise.all(conversionPromises);
 
-        // Restore button state (text and disabled state follow the selection)
-        this.driveConvertBtn.classList.remove('button-pulse');
-        this.updateDriveConvertButtonState();
-
         // Show summary message
         if (failCount === 0 && successCount > 0) {
             showMessage(
@@ -446,25 +350,20 @@ class App {
 
         // Clear selection and bring the progress section into view
         this.videoListComponent.deselectAllVideos();
-        window.scrollTo({ top: 0, behavior: 'smooth' });
+        window.scrollTo({ top: 0, behavior: 'auto' });
     }
 
     async submitUploadConversion(): Promise<void> {
         // Only proceed if Upload is the selected source
         if (this.currentVideoSource !== 'upload') return;
 
-        if (!this.selectedUploadFile) {
+        if (!this.uploadSource.file) {
             showMessage(this.messageArea, 'Please select a file to upload first.', 'error');
             return;
         }
 
         const options: ConversionOptions = this.conversionFormComponent.getConversionOptions();
-        const file = this.selectedUploadFile;
-
-        // Disable button and show processing state
-        this.uploadConvertBtn.disabled = true;
-        this.uploadConvertBtn.classList.add('button-pulse');
-        this.uploadConvertBtn.textContent = 'Uploading…';
+        const file = this.uploadSource.file;
 
         // Show and reset progress bar
         this.uploadProgressContainer.classList.remove('hidden');
@@ -498,7 +397,7 @@ class App {
                 // Trigger active conversions refresh
                 this.activeConversionsComponent.loadActiveConversions();
                 // Clear file input after successful start
-                this.clearSelectedUploadFile();
+                this.uploadSource.clear();
             } else {
                 showMessage(
                     this.messageArea,
@@ -517,11 +416,7 @@ class App {
         } finally {
             this.resetUploadProgress();
 
-            // Restore button state
-            this.uploadConvertBtn.classList.remove('button-pulse');
-            this.uploadConvertBtn.textContent = 'Upload & convert';
-            this.uploadConvertBtn.disabled = !this.selectedUploadFile;
-            window.scrollTo({ top: 0, behavior: 'smooth' });
+            window.scrollTo({ top: 0, behavior: 'auto' });
         }
     }
 
@@ -538,14 +433,13 @@ class App {
         // Clear input field
         this.folderIdInput.value = '';
 
-        // Clear the video list and selection
-        this.videoListComponent.clear();
-        this.selectedDriveVideos = [];
-        this.updateDriveConvertButtonState();
+        this.clearDriveSelection();
+        const request = this.driveRequest;
 
         // Attempt to reload default from server config into the input field
         try {
             const serverConfig = await apiService.getServerConfig();
+            if (request !== this.driveRequest || this.folderIdInput.value) return;
             if (serverConfig.defaultDriveFolderId) {
                 this.folderIdInput.value = serverConfig.defaultDriveFolderId;
                 showMessage(this.messageArea, 'Folder ID input cleared. Server default loaded.', 'info');
@@ -553,6 +447,7 @@ class App {
                 showMessage(this.messageArea, 'Folder ID input cleared.', 'info');
             }
         } catch (error: unknown) {
+            if (request !== this.driveRequest) return;
             console.error('Error loading server config after reset:', error);
             showMessage(this.messageArea, 'Folder ID input cleared, but failed to load server default.', 'warning');
         }
@@ -560,6 +455,7 @@ class App {
 
     activateTab(tabId: string): void {
         this.currentTab = tabId;
+        this.switchSourceBtn.hidden = tabId !== 'convert';
 
         this.tabButtons.forEach(button => {
             const isActive = button.dataset.tab === tabId;
@@ -586,6 +482,8 @@ class App {
 
     destroy(): void {
         this.appAbortController.abort();
+        this.activeConversionsComponent.destroy();
+        this.uploadSource.clear();
     }
 }
 

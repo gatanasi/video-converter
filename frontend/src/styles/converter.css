@@ -1,0 +1,386 @@
+@layer components {
+  .converter {
+    --gutter: clamp(1.75rem, 3.7vw, 3.375rem);
+    --format-size: clamp(4.5rem, 9.8vw, 7.625rem);
+    --arrow-size: clamp(3.875rem, 6.5vw, 4.75rem);
+    min-width: 0;
+    background: var(--bg-raised);
+    border-radius: var(--radius-lg);
+    box-shadow: inset 0 0 0 1px var(--border);
+  }
+
+  .format-panels {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+    overflow: hidden;
+  }
+
+  .source-panel {
+    position: relative;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    background: linear-gradient(115deg, #081719, #133834);
+    color: white;
+  }
+
+  .output-panel, .source-file, .dropzone, .drive-source {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 1rem;
+    min-height: clamp(17.875rem, 29vw, 21.875rem);
+    padding: var(--gutter);
+    font-size: 1rem;
+    font-weight: 600;
+  }
+
+  /* The entire source panel accepts a drop, including a replacement video. */
+  .dropzone {
+    justify-content: center;
+    align-items: center;
+    cursor: pointer;
+    text-align: center;
+    gap: 1.25rem;
+  }
+
+  .dropzone strong {
+    font-size: 1.5rem;
+    letter-spacing: -0.045em;
+  }
+
+  .source-panel .btn.primary {
+    padding: 0.75rem 1.5rem;
+    font-size: 1rem;
+    font-weight: 650;
+    background: var(--mint);
+    border-color: var(--mint);
+    color: var(--pine);
+  }
+
+  .dropzone:hover .btn, .source-panel .btn.primary:hover:not(:disabled) {
+    background: #b2f7d9;
+    color: var(--pine);
+  }
+
+  .source-panel.dragover, .dropzone:has(:focus-visible) {
+    outline: 3px solid var(--mint);
+    outline-offset: -6px;
+  }
+
+  .source-file {
+    isolation: isolate;
+    padding-right: calc(var(--arrow-size) / 2 + 1rem);
+  }
+
+  .source-file video, .source-file::after, .output-panel::before {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    z-index: -1;
+    pointer-events: none;
+  }
+
+  .source-file video {
+    object-fit: cover;
+    z-index: -2;
+  }
+
+  .source-file::after {
+    content: "";
+    background: linear-gradient(100deg, #060f15c4, #08111933),
+                linear-gradient(0deg, #060c1480, transparent 45%);
+  }
+
+  .panel-label, .source-meta {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+  }
+
+  .source-meta {
+    max-width: 100%;
+  }
+
+  #upload-file-name {
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+
+  #upload-file-size {
+    flex: none;
+  }
+
+  #upload-file-size::before {
+    content: "/";
+    margin-right: 0.5rem;
+  }
+
+  #upload-clear-btn {
+    position: absolute;
+    top: 1.25rem;
+    right: 1.25rem;
+    color: white;
+    border-radius: 50%;
+    background: #0a141c88;
+  }
+
+  #upload-clear-btn:hover {
+    background: #0a141cdd;
+  }
+
+  .drive-source {
+    --text-muted: #c5ded8;
+    --accent: var(--mint);
+    --accent-text: var(--pine);
+    --text: #edfff6;
+    --bg-inset: #1b3836;
+    --text-faint: #aec9c3;
+    --bg-hover: #244744;
+    color-scheme: dark;
+    justify-content: center;
+    align-items: stretch;
+    padding-right: calc(var(--arrow-size) / 2 + 1rem);
+  }
+
+  .drive-actions, .switch {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+  }
+
+  #video-list:not(:empty), #upload-progress-container {
+    padding: 1.25rem var(--gutter);
+  }
+
+  #video-list:not(:empty) {
+    border-bottom: 1px solid var(--border);
+  }
+
+  /* The native select is the display. There is no separate mirrored value. */
+  .output-panel {
+    position: relative;
+    isolation: isolate;
+    padding-left: calc(var(--arrow-size) / 2 + 2rem);
+    color: var(--pine);
+    background: var(--mint);
+  }
+
+  .output-panel::before {
+    content: "";
+    background: url("/frames.svg") center / 100% auto no-repeat;
+    mask-image: linear-gradient(90deg, transparent 42%, black);
+    opacity: 0.46;
+  }
+
+  .format-arrow {
+    position: absolute;
+    left: 0;
+    top: 50%;
+    transform: translate(-50%, -50%);
+    display: grid;
+    place-items: center;
+    width: var(--arrow-size);
+    height: var(--arrow-size);
+    border-radius: 50%;
+    background: var(--bg);
+    color: var(--accent);
+  }
+
+  .format-name {
+    font: 850 var(--format-size)/1.12 var(--font-display);
+    letter-spacing: -0.055em;
+    margin-left: -0.035em;
+  }
+
+  .format-select {
+    position: relative;
+    max-width: 100%;
+    color-scheme: light;
+  }
+
+  .format-select select {
+    appearance: none;
+    padding-right: clamp(2.75rem, 5vw, 3.625rem);
+    max-width: 100%;
+    color: var(--pine);
+  }
+
+  .format-select select:focus-visible {
+    outline-color: var(--pine);
+    border-radius: var(--radius-md);
+  }
+
+  .format-select option {
+    font: 600 1.125rem var(--font-sans);
+  }
+
+  .format-select svg {
+    position: absolute;
+    pointer-events: none;
+    top: 50%;
+    right: 0;
+    transform: translateY(-50%);
+    width: clamp(2.125rem, 3.4vw, 2.75rem);
+    height: auto;
+    border-radius: 50%;
+    border: 2px solid currentColor;
+    padding: 6px;
+  }
+
+  .format-select:hover svg {
+    background: var(--pine);
+    color: var(--mint);
+  }
+
+  .conversion-controls {
+    display: grid;
+    align-items: center;
+    grid-template-columns: minmax(0, 1fr) minmax(0, .85fr) minmax(0, .98fr);
+    gap: clamp(1.75rem, 5vw, 4.375rem);
+    padding: 1.875rem var(--gutter);
+  }
+
+  .switch {
+    min-height: 44px;
+    font-weight: 550;
+    cursor: pointer;
+  }
+
+  .switch svg {
+    color: var(--text-muted);
+  }
+
+  .switch input[type="checkbox"] {
+    appearance: none;
+    margin-left: auto;
+    flex: none;
+    width: 38px;
+    height: 22px;
+    padding: 3px;
+    border-radius: 6px;
+    background: var(--border);
+    box-shadow: inset 0 0 0 1px var(--border-strong);
+  }
+
+  .switch input::before {
+    content: "";
+    display: block;
+    width: 16px;
+    height: 16px;
+    border-radius: 3px;
+    background: var(--text);
+  }
+
+  .switch input:checked {
+    background: var(--accent);
+  }
+
+  .switch input:checked::before {
+    transform: translateX(16px);
+    background: var(--accent-text);
+  }
+
+  #convert-btn {
+    min-height: 64px;
+    font: 750 1.125rem/1.25 var(--font-display);
+    letter-spacing: -0.035em;
+    white-space: normal;
+    gap: 0.625rem;
+  }
+
+  @media (max-width: 980px) {
+    .conversion-controls {
+      gap: 1.75rem;
+      padding-block: 1.375rem;
+    }
+
+    .switch {
+      gap: 0.5rem;
+    }
+
+    #convert-btn {
+      font-size: 1rem;
+    }
+  }
+
+  @media (max-width: 840px) {
+    .converter {
+      --gutter: 1.5rem;
+      --format-size: 9.5vw;
+    }
+
+    .output-panel, .source-file, .dropzone {
+      min-height: 14.125rem;
+      font-size: 0.875rem;
+    }
+
+    .output-panel {
+      padding-left: 2.75rem;
+    }
+
+    .conversion-controls {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      row-gap: 1rem;
+    }
+
+    #convert-btn {
+      grid-column: 1 / -1;
+      min-height: 52px;
+    }
+  }
+
+  @media (max-width: 645px) {
+    .converter {
+      --gutter: 1.25rem;
+      --format-size: clamp(3.75rem, 15.8vw, 4.875rem);
+      --arrow-size: 3.25rem;
+    }
+
+    .format-panels, .conversion-controls {
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    .dropzone, .output-panel, .source-file, .drive-source {
+      min-height: 10.5rem;
+      padding: 1.125rem var(--gutter);
+      gap: 0.5rem;
+    }
+
+    .source-meta {
+      max-width: calc(100% - var(--arrow-size));
+    }
+
+    #upload-clear-btn {
+      top: 0.5rem;
+      right: 0.75rem;
+    }
+
+    .format-arrow {
+      inset: 0 1.125rem auto auto;
+      transform: translateY(-50%) rotate(90deg);
+    }
+
+    .format-arrow svg {
+      width: 28px;
+    }
+
+    .conversion-controls {
+      padding: var(--gutter);
+      gap: 0.875rem;
+    }
+  }
+
+  @media (forced-colors: active) {
+    .switch input[type="checkbox"] {
+      appearance: auto;
+    }
+
+    .switch input::before {
+      display: none;
+    }
+  }
+}
