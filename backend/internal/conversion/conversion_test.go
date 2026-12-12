@@ -1,6 +1,7 @@
 package conversion
 
 import (
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -11,40 +12,51 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// requireFFmpeg skips the test when ffmpeg or ffprobe is not installed.
+// requireFFmpeg skips the test when ffmpeg or ffprobe is not installed. In CI it
+// fails instead, so the real-ffmpeg tests cannot silently stop running there.
 func requireFFmpeg(t *testing.T) {
 	t.Helper()
 	for _, bin := range []string{"ffmpeg", "ffprobe"} {
 		if _, err := exec.LookPath(bin); err != nil {
+			if os.Getenv("CI") != "" {
+				t.Fatalf("%s not found in PATH; CI must install it", bin)
+			}
 			t.Skipf("%s not found in PATH", bin)
 		}
 	}
 }
 
-// makeClip writes a short test clip with the given audio encoder ("" for no audio)
-// to dir and returns its path. It skips the test if the local ffmpeg build cannot
-// produce the clip (for example, it lacks the requested encoder).
-func makeClip(t *testing.T, dir, name, audioEncoder string) string {
+// makeClip writes a 1-second test clip to dir and returns its path. audioEncoder selects
+// the audio encoder ("" for no audio track), and outputArgs go just before the output
+// path. WebM clips get VP8 video, which WebM requires; the other containers get FFmpeg's
+// built-in MPEG-4 Part 2 encoder, which they all accept.
+func makeClip(t *testing.T, dir, name, audioEncoder string, outputArgs ...string) string {
 	t.Helper()
 	path := filepath.Join(dir, name)
+	videoEncoder := "mpeg4"
+	if filepath.Ext(name) == ".webm" {
+		videoEncoder = "libvpx"
+	}
 	args := []string{"-y", "-v", "error", "-f", "lavfi", "-i", "testsrc=d=1:s=320x240"}
 	if audioEncoder != "" {
 		args = append(args, "-f", "lavfi", "-i", "sine=d=1", "-c:a", audioEncoder)
 	}
-	args = append(args, "-c:v", "libvpx", path)
-	if out, err := exec.Command("ffmpeg", args...).CombinedOutput(); err != nil {
-		t.Skipf("cannot create %s fixture: %v: %s", name, err, out)
-	}
+	args = append(args, "-c:v", videoEncoder)
+	args = append(args, outputArgs...)
+	args = append(args, path)
+	out, err := exec.Command("ffmpeg", args...).CombinedOutput()
+	require.NoError(t, err, "cannot create %s fixture: %s", name, out)
 	return path
 }
 
-// outputAudioCodecs returns the codec names of the audio streams in path.
-func outputAudioCodecs(t *testing.T, path string) []string {
+// audioPacketHash hashes the encoded packets of the first audio stream in path. A stream
+// copy leaves the hash unchanged; any re-encode changes it.
+func audioPacketHash(t *testing.T, path string) string {
 	t.Helper()
-	out, err := exec.Command("ffprobe", "-v", "error", "-select_streams", "a",
-		"-show_entries", "stream=codec_name", "-of", "csv=p=0", path).Output()
+	out, err := exec.Command("ffmpeg", "-v", "error", "-i", path,
+		"-map", "0:a:0", "-c", "copy", "-f", "hash", "-").Output()
 	require.NoError(t, err)
-	return strings.Fields(string(out))
+	return strings.TrimSpace(string(out))
 }
 
 func TestSelectAudioCodec(t *testing.T) {
@@ -71,24 +83,38 @@ func TestSelectAudioCodec(t *testing.T) {
 	}
 }
 
-func TestProbeAudioCodecs(t *testing.T) {
+func TestProbeMedia(t *testing.T) {
 	requireFFmpeg(t)
 	dir := t.TempDir()
 
-	t.Run("Vorbis", func(t *testing.T) {
-		codecs, err := probeAudioCodecs(makeClip(t, dir, "vorbis.webm", "libvorbis"))
-		require.NoError(t, err)
-		assert.Equal(t, []string{"vorbis"}, codecs)
-	})
+	tests := []struct {
+		name         string
+		file         string
+		audioEncoder string
+		outputArgs   []string
+		expected     []string
+	}{
+		{"Vorbis", "vorbis.webm", "libvorbis", nil, []string{"vorbis"}},
+		{"No audio", "silent.webm", "", nil, []string{}},
+		// ReplayGain tags become audio side data, which made CSV output read "aac,".
+		{"AAC with side data", "replaygain.mp4", "aac",
+			[]string{"-movflags", "use_metadata_tags", "-metadata", "replaygain_track_gain=-5.0 dB"},
+			[]string{"aac"}},
+		// MPEG-TS repeats each stream under "programs", which made text output list it twice.
+		{"AAC in MPEG-TS", "aac.ts", "aac", nil, []string{"aac"}},
+	}
 
-	t.Run("No audio", func(t *testing.T) {
-		codecs, err := probeAudioCodecs(makeClip(t, dir, "silent.webm", ""))
-		require.NoError(t, err)
-		assert.Empty(t, codecs)
-	})
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			info, err := probeMedia(makeClip(t, dir, tt.file, tt.audioEncoder, tt.outputArgs...))
+			require.NoError(t, err)
+			assert.Equal(t, tt.expected, info.AudioCodecs)
+			assert.InDelta(t, 1.0, info.DurationSeconds, 0.1)
+		})
+	}
 
 	t.Run("Missing file", func(t *testing.T) {
-		_, err := probeAudioCodecs(filepath.Join(dir, "missing.webm"))
+		_, err := probeMedia(filepath.Join(dir, "missing.webm"))
 		assert.Error(t, err)
 	})
 }
@@ -104,13 +130,16 @@ func TestConvertVideo_KeepSoundProducesAppleCompatibleAudio(t *testing.T) {
 		input        string
 		audioEncoder string
 		targetFormat string
+		wantAudio    []string
+		wantCopy     bool // the source audio must be stream-copied, not re-encoded
 	}{
-		{"Vorbis to MP4", "in.webm", "libvorbis", "mp4"},
-		{"Vorbis to MOV", "in.webm", "libvorbis", "mov"},
-		{"Opus to MP4", "in.webm", "libopus", "mp4"},
-		{"Opus to MOV", "in.webm", "libopus", "mov"},
-		{"AAC to MP4", "in.mkv", "aac", "mp4"},
-		{"AAC to MOV", "in.mkv", "aac", "mov"},
+		{"Vorbis to MP4", "in.webm", "libvorbis", "mp4", []string{"aac"}, false},
+		{"Vorbis to MOV", "in.webm", "libvorbis", "mov", []string{"aac"}, false},
+		{"Opus to MP4", "in.webm", "libopus", "mp4", []string{"aac"}, false},
+		{"Opus to MOV", "in.webm", "libopus", "mov", []string{"aac"}, false},
+		{"AAC to MP4", "in.mkv", "aac", "mp4", []string{"aac"}, true},
+		{"AAC to MOV", "in.mkv", "aac", "mov", []string{"aac"}, true},
+		{"No audio to MP4", "in.webm", "", "mp4", []string{}, false},
 	}
 
 	for _, tt := range tests {
@@ -118,6 +147,12 @@ func TestConvertVideo_KeepSoundProducesAppleCompatibleAudio(t *testing.T) {
 			dir := t.TempDir()
 			input := makeClip(t, dir, tt.input, tt.audioEncoder)
 			output := filepath.Join(dir, "out."+tt.targetFormat)
+
+			// Hash before converting: convertVideo deletes the input on success.
+			var inputHash string
+			if tt.wantCopy {
+				inputHash = audioPacketHash(t, input)
+			}
 
 			store := NewStore()
 			converter := NewVideoConverter(1, store)
@@ -137,7 +172,13 @@ func TestConvertVideo_KeepSoundProducesAppleCompatibleAudio(t *testing.T) {
 			require.True(t, ok)
 			require.Empty(t, status.Error)
 			require.True(t, status.Complete)
-			assert.Equal(t, []string{"aac"}, outputAudioCodecs(t, output))
+
+			info, err := probeMedia(output)
+			require.NoError(t, err)
+			assert.Equal(t, tt.wantAudio, info.AudioCodecs)
+			if tt.wantCopy {
+				assert.Equal(t, inputHash, audioPacketHash(t, output), "AAC audio was re-encoded instead of copied")
+			}
 		})
 	}
 }
