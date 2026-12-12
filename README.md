@@ -25,7 +25,7 @@ Convert videos from your device or Google Drive to different formats with a simp
 3. Choose a quality preset. **Remove sound** is on by default. Turn it off to keep the audio.
 4. Select **Convert to MOV** or **Convert to MP4** to start uploading. Download the result from the progress panel or open **Library** later.
 
-For a batch, select **Google Drive**, paste a shared folder ID or link, then select **Load videos**. Choose the videos to convert with the same settings. **This device** returns to local uploads. Switching sources clears the current selection.
+For a batch, select **Google Drive**, paste a shared folder ID or link, then select **Load videos**. Choose the videos to convert with the same settings. Select **Google Drive** again to return to local uploads. Switching sources clears the current selection.
 
 ## Screenshots
 

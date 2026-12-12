@@ -78,7 +78,12 @@ describe('Video conversion page', () => {
             { id: 'first', name: 'one.mp4' }, { id: 'second', name: 'two.webm' },
         ]);
         chooseFile();
+        expect(switchSource.closest('nav')).toBeNull();
+        expect(switchSource.getAttribute('aria-pressed')).toBe('false');
         switchSource.click();
+        expect(switchSource.getAttribute('aria-pressed')).toBe('true');
+        expect(switchSource.textContent?.trim()).toBe('Google Drive');
+        expect(document.activeElement).toBe(folder);
         expect(convert.disabled).toBe(true);
         folder.value = 'abcdefghijklmnopqrstuv';
         await app.loadVideosFromDrive();
@@ -90,6 +95,7 @@ describe('Video conversion page', () => {
         await vi.waitFor(() => expect(convert.disabled).toBe(true));
         expect(apiService.convertFromDrive).toHaveBeenCalledTimes(2);
         switchSource.click();
+        expect(switchSource.getAttribute('aria-pressed')).toBe('false');
         expect(document.querySelector<HTMLElement>('#upload-dropzone')?.hidden).toBe(false);
         expect(document.querySelector('#video-list')?.childElementCount).toBe(0);
     });
@@ -97,9 +103,11 @@ describe('Video conversion page', () => {
     it('preserves the current clip on a round trip through the Library', () => {
         chooseFile();
         app.activateTab('files');
+        expect(document.querySelector('nav [aria-current]')?.textContent?.trim()).toBe('Library');
         expect(switchSource.hidden).toBe(true);
         expect(apiService.listFiles).toHaveBeenCalledOnce();
         app.activateTab('convert');
+        expect(document.querySelector('nav [aria-current]')?.textContent?.trim()).toBe('Convert');
         expect(switchSource.hidden).toBe(false);
         expect(convert.disabled).toBe(false);
         expect(document.querySelector('#upload-file-name')?.textContent).toBe(file.name);

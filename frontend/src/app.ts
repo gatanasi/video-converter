@@ -191,8 +191,7 @@ export class App {
         this.driveSourceSection.classList.toggle('hidden', !isDrive);
         this.driveVideoListSection.classList.toggle('hidden', !isDrive);
         this.uploadSourceSection.classList.toggle('hidden', isDrive);
-        this.switchSourceBtn.classList.toggle('use-device', isDrive);
-        this.switchSourceBtn.querySelector('span')!.textContent = isDrive ? 'This device' : 'Google Drive';
+        this.switchSourceBtn.setAttribute('aria-pressed', String(isDrive));
     }
 
     private updateSelection(): void {
@@ -449,7 +448,6 @@ export class App {
 
         this.tabButtons.forEach(button => {
             const isActive = button.dataset.tab === tabId;
-            button.classList.toggle('active', isActive);
             if (isActive) {
                 button.setAttribute('aria-current', 'true');
             } else {
