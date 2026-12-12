@@ -1,0 +1,239 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { App } from './app';
+import apiService from './api/apiService';
+import { loadPage, stubPreview } from './test/loadPage';
+
+vi.mock('./api/apiService.js', () => ({
+    default: {
+        getServerConfig: vi.fn().mockResolvedValue({ defaultDriveFolderId: '' }),
+        isActiveConversionStreamSupported: () => true,
+        connectActiveConversionsStream: () => vi.fn(),
+        listActiveConversions: vi.fn().mockResolvedValue([]),
+        listFiles: vi.fn().mockResolvedValue([]),
+        listVideos: vi.fn(),
+        convertFromDrive: vi.fn().mockResolvedValue({ success: true }),
+        uploadAndConvert: vi.fn(),
+    },
+}));
+
+describe('Video conversion page', () => {
+    let app: App;
+    let convert: HTMLButtonElement;
+    let switchSource: HTMLButtonElement;
+    let folder: HTMLInputElement;
+    const file = new File(['clip'], 'ocean.mp4', { type: 'video/mp4' });
+
+    function chooseFile(selection = file) {
+        const input = document.querySelector<HTMLInputElement>('#file-upload')!;
+        Object.defineProperty(input, 'files', { configurable: true, value: [selection] });
+        input.dispatchEvent(new Event('change'));
+    }
+
+    beforeEach(() => {
+        loadPage();
+        stubPreview();
+        vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+        app = new App();
+        convert = document.querySelector('#convert-btn')!;
+        switchSource = document.querySelector('#switch-source')!;
+        folder = document.querySelector('#folder-id')!;
+    });
+
+    afterEach(() => {
+        app.destroy();
+        vi.unstubAllGlobals();
+        vi.clearAllMocks();
+    });
+
+    it('locks the source while uploading, allows a retry, then clears the local file', async () => {
+        vi.mocked(apiService.uploadAndConvert)
+            .mockResolvedValueOnce({ success: false, error: 'Try again' })
+            .mockResolvedValueOnce({ success: true });
+        chooseFile();
+        const format = document.querySelector<HTMLSelectElement>('#target-format')!;
+        format.value = 'mp4';
+        format.dispatchEvent(new Event('change'));
+        expect(apiService.uploadAndConvert).not.toHaveBeenCalled();
+        convert.click();
+        expect(switchSource.disabled).toBe(true);
+        expect(convert.matches(':disabled')).toBe(true);
+        const replacement = new File(['other'], 'replacement.mp4', { type: 'video/mp4' });
+        document.querySelector('#upload-source-section')!.dispatchEvent(
+            Object.assign(new Event('drop'), { dataTransfer: { files: [replacement] } })
+        );
+        expect(document.querySelector('#upload-file-name')?.textContent).toBe(file.name);
+        await vi.waitFor(() => expect(switchSource.disabled).toBe(false));
+        expect(convert.textContent).toContain('Convert to MP4');
+        expect(convert.disabled).toBe(false);
+        expect(document.querySelector('#message-area')?.textContent).toContain('Try again');
+        convert.click();
+        await vi.waitFor(() => expect(convert.disabled).toBe(true));
+        expect(apiService.uploadAndConvert).toHaveBeenLastCalledWith(file,
+            expect.objectContaining({ targetFormat: 'mp4', removeSound: true }), expect.any(Function));
+        expect(document.querySelector<HTMLElement>('#upload-file-info')?.hidden).toBe(true);
+        expect(window.scrollTo).not.toHaveBeenCalled();
+    });
+
+    it('clears a previous upload failure when a new file is selected', async () => {
+        vi.mocked(apiService.uploadAndConvert).mockResolvedValueOnce({ success: false, error: 'Try again' });
+        chooseFile();
+        await app.submitUploadConversion();
+        const messages = document.querySelector('#message-area')!;
+        expect(messages.textContent).toContain('Try again');
+        chooseFile(new File(['other'], 'another.mp4', { type: 'video/mp4' }));
+        expect(messages.textContent).toBe('');
+    });
+
+    it('switches to a Drive batch, submits both videos and returns to an empty device picker', async () => {
+        vi.mocked(apiService.listVideos).mockResolvedValue([
+            { id: 'first', name: 'one.mp4' }, { id: 'second', name: 'two.webm' },
+        ]);
+        chooseFile();
+        expect(switchSource.closest('nav')).toBeNull();
+        expect(switchSource.getAttribute('aria-pressed')).toBe('false');
+        switchSource.click();
+        expect(switchSource.getAttribute('aria-pressed')).toBe('true');
+        expect(switchSource.textContent?.trim()).toBe('Google Drive');
+        expect(document.activeElement).toBe(folder);
+        expect(convert.disabled).toBe(true);
+        folder.value = 'abcdefghijklmnopqrstuv';
+        await app.loadVideosFromDrive();
+        document.querySelector<HTMLButtonElement>('#select-all-btn')!.click();
+        expect(convert.textContent).toContain('Convert 2 to MOV');
+        convert.click();
+        document.querySelector<HTMLElement>('#video-list tbody tr')!.dispatchEvent(new MouseEvent('click'));
+        expect(document.querySelectorAll('.video-checkbox:checked')).toHaveLength(2);
+        await vi.waitFor(() => expect(convert.disabled).toBe(true));
+        expect(apiService.convertFromDrive).toHaveBeenCalledTimes(2);
+        expect(window.scrollTo).not.toHaveBeenCalled();
+        switchSource.click();
+        expect(switchSource.getAttribute('aria-pressed')).toBe('false');
+        expect(document.querySelector<HTMLElement>('#upload-dropzone')?.hidden).toBe(false);
+        expect(document.querySelector('#video-list')?.childElementCount).toBe(0);
+    });
+
+    it('retains the failure reason in the Drive batch summary', async () => {
+        switchSource.click();
+        folder.value = 'abcdefghijk';
+        vi.mocked(apiService.listVideos).mockResolvedValueOnce([
+            { id: 'first', name: 'one.mp4' }, { id: 'second', name: 'two.webm' },
+        ]);
+        await app.loadVideosFromDrive();
+        document.querySelector<HTMLButtonElement>('#select-all-btn')!.click();
+        vi.mocked(apiService.convertFromDrive).mockResolvedValueOnce({ success: false, error: 'Access denied' });
+        await app.submitDriveConversion();
+        expect(document.querySelector('#message-area .warning')?.textContent).toContain('one.mp4: Access denied');
+    });
+
+    it('keeps shared progress after the controls on both pages', () => {
+        const progress = document.querySelector('main > #active-conversions')!;
+        for (const panel of document.querySelectorAll('.tab-panel')) {
+            expect(panel.compareDocumentPosition(progress) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+        }
+    });
+
+    it('preserves the current clip on a round trip through the Library', () => {
+        chooseFile();
+        app.activateTab('files');
+        expect(document.querySelector('nav [aria-current]')?.textContent?.trim()).toBe('Library');
+        expect(switchSource.hidden).toBe(true);
+        expect(apiService.listFiles).toHaveBeenCalledOnce();
+        app.activateTab('convert');
+        expect(document.querySelector('nav [aria-current]')?.textContent?.trim()).toBe('Convert');
+        expect(switchSource.hidden).toBe(false);
+        expect(convert.disabled).toBe(false);
+        expect(document.querySelector('#upload-file-name')?.textContent).toBe(file.name);
+    });
+
+    it('keeps folder validation and load feedback with the field and clears it on retry', async () => {
+        switchSource.click();
+        const feedback = document.querySelector('.format-panels #source-messages');
+        await app.loadVideosFromDrive();
+        expect(feedback?.textContent).toContain('valid Google Drive folder');
+        expect(folder.getAttribute('aria-describedby')?.split(' ')).toEqual(['folder-hint', feedback!.id]);
+        expect(document.activeElement).toBe(folder);
+
+        folder.value = 'abcdefghijk';
+        vi.mocked(apiService.listVideos).mockRejectedValueOnce(new Error('Access denied')).mockResolvedValueOnce([]);
+        const pending = app.loadVideosFromDrive();
+        expect(feedback?.textContent).toContain('Loading videos');
+        await pending;
+        expect(feedback?.querySelector('[role=alert]')?.textContent).toContain('Access denied');
+        expect(document.querySelector('#message-area')?.textContent).toBe('');
+        await app.loadVideosFromDrive();
+        expect(feedback?.textContent).toBe('');
+    });
+
+    it('keeps a rejected file beside the picker and clears the error on source change', () => {
+        const input = document.querySelector<HTMLInputElement>('#file-upload')!;
+        chooseFile(new File(['text'], 'bad.txt', { type: 'text/plain' }));
+        const feedback = document.querySelector('.format-panels #source-messages');
+        expect(feedback?.textContent).toContain('bad.txt');
+        expect(input.getAttribute('aria-describedby')).toBe(feedback!.id);
+        expect(document.querySelector('#message-area')?.textContent).toBe('');
+        switchSource.click();
+        expect(feedback?.textContent).toBe('');
+    });
+
+    it('ignores a Drive folder response after the user resets the source', async () => {
+        switchSource.click();
+        folder.value = 'abcdefghijk';
+        vi.mocked(apiService.listVideos).mockResolvedValue([{ id: 'old', name: 'old.mp4' }]);
+        const loading = app.loadVideosFromDrive();
+        switchSource.click();
+        switchSource.click();
+        await loading;
+        expect(document.querySelector('#video-list')?.textContent).toBe('');
+        expect(convert.disabled).toBe(true);
+    });
+
+    it('keeps a newer Drive load busy when an earlier load fails after reset', async () => {
+        switchSource.click();
+        const load = document.querySelector<HTMLButtonElement>('#load-videos-btn')!;
+        let finish!: () => void;
+        vi.mocked(apiService.listVideos)
+            .mockRejectedValueOnce(new Error('stale failure'))
+            .mockReturnValueOnce(new Promise(resolve => { finish = () => resolve([]); }));
+        folder.value = 'abcdefghijk';
+        const first = app.loadVideosFromDrive();
+        const reset = app.handleResetFolderId();
+        folder.value = 'lmnopqrstuv';
+        const second = app.loadVideosFromDrive();
+        await Promise.all([first, reset]);
+        expect(load.disabled).toBe(true);
+        expect(document.querySelector('#source-messages')?.textContent).toContain('Loading videos');
+        finish();
+        await second;
+        expect(load.disabled).toBe(false);
+    });
+
+    it('restores the server default when the reset is still current', async () => {
+        switchSource.click();
+        folder.value = 'old-folder';
+        vi.mocked(apiService.getServerConfig).mockResolvedValueOnce({ defaultDriveFolderId: 'server' });
+        await app.handleResetFolderId();
+        expect(folder.value).toBe('server');
+    });
+
+    it.each(['initial load', 'reset'])('preserves a typed folder during %s', async action => {
+        switchSource.click();
+        vi.mocked(apiService.getServerConfig).mockResolvedValueOnce({ defaultDriveFolderId: 'server' });
+        const pending = action === 'reset' ? app.handleResetFolderId() : app.loadDefaultFolder('startup');
+        folder.value = 'my-new-folder';
+        await pending;
+        expect(folder.value).toBe('my-new-folder');
+    });
+
+    it.each(['success', 'failure'])('ignores reset %s after leaving Drive', async outcome => {
+        switchSource.click();
+        const config = vi.mocked(apiService.getServerConfig);
+        if (outcome === 'success') config.mockResolvedValueOnce({ defaultDriveFolderId: 'server' });
+        else config.mockRejectedValueOnce(new Error('stale reset'));
+        const pending = app.handleResetFolderId();
+        switchSource.click();
+        await pending;
+        expect(folder.value).toBe('');
+        expect(document.querySelector('#source-messages')?.textContent).toBe('');
+        expect(document.querySelector('#message-area')?.textContent).toBe('');
+    });
+});

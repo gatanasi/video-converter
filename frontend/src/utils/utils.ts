@@ -25,6 +25,9 @@ export function formatBytes(bytes: number, decimals: number = 2): string {
  */
 export type MessageType = 'info' | 'success' | 'warning' | 'error';
 
+// A message can disappear through dismissal, expiry, replacement or a direct clear.
+const messageFocus = new WeakMap<HTMLElement, () => void>();
+
 /**
  * Show a message in the specified container, clearing previous messages.
  * @param {HTMLElement} container - The container element for messages.
@@ -43,22 +46,30 @@ export function showMessage(
     const message: HTMLDivElement = document.createElement('div');
     message.className = `message ${type}`;
     message.textContent = text;
-    message.setAttribute('role', 'alert'); // Accessibility
+    message.setAttribute('role', type === 'error' || type === 'warning' ? 'alert' : 'status');
 
-    container.appendChild(message);
+    const dismiss = document.createElement('button');
+    dismiss.type = 'button';
+    dismiss.className = 'btn-icon';
+    dismiss.setAttribute('aria-label', 'Dismiss message');
+    dismiss.textContent = '×';
+    const origin = document.activeElement;
+    dismiss.addEventListener('focus', event => {
+        const previous = event.relatedTarget;
+        messageFocus.set(container, () => {
+            if (origin instanceof HTMLElement && origin.isConnected) origin.focus();
+            // The original control may have been removed, hidden or disabled.
+            if (document.activeElement === document.body && previous instanceof HTMLElement) previous.focus();
+        });
+    });
+    dismiss.addEventListener('click', () => clearMessages(container));
+    container.append(message, dismiss);
     container.classList.remove('hidden');
 
     // Auto-hide non-error messages
     if ((type === 'success' || type === 'info') && timeout > 0) {
         setTimeout(() => {
-            // Check if the message is still the one we added before removing
-            if (message.parentNode === container) {
-                message.remove();
-                // Hide container if no other messages were added in the meantime
-                if (container.children.length === 0) {
-                    container.classList.add('hidden');
-                }
-            }
+            if (message.parentNode === container) clearMessages(container);
         }, timeout);
     }
 }
@@ -68,8 +79,11 @@ export function showMessage(
  * @param {HTMLElement} container - The container element to clear.
  */
 export function clearMessages(container: HTMLElement): void {
-    container.innerHTML = ''; // More concise than looping
+    const restore = container.contains(document.activeElement) ? messageFocus.get(container) : undefined;
+    messageFocus.delete(container);
+    container.replaceChildren();
     container.classList.add('hidden');
+    restore?.();
 }
 
 /**

@@ -21,165 +21,191 @@
 </head>
 
 <body>
-    <div class="app-shell">
-        <header class="app-header">
-            <div class="container header-inner">
-                <div class="brand">
-                    <span class="brand-mark" aria-hidden="true">
-                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-                            stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                            <path d="m22 8-6 4 6 4V8Z" />
-                            <rect width="14" height="12" x="2" y="6" rx="2" ry="2" />
-                        </svg>
-                    </span>
-                    <h1>Video Converter</h1>
-                </div>
-                <button id="theme-toggle" class="btn-icon" type="button" aria-label="Switch to light theme">
-                    <svg class="theme-icon-moon" width="16" height="16" viewBox="0 0 24 24" fill="none"
-                        stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"
-                        aria-hidden="true">
-                        <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" />
+    <header class="app-header">
+        <div class="content-width header-inner">
+            <h1 class="brand">
+                <svg width="36" height="32" viewBox="0 0 36 32" fill="currentColor" aria-hidden="true">
+                    <path d="M0 3h8l9 13-9 13H0l9-13zm11 0h8l9 13-9 13h-8l9-13zm11 0h5l9 13-9 13h-5l9-13z"/>
+                </svg>
+                <span class="max-[390px]:sr-only">Video Converter</span>
+            </h1>
+            <div class="header-actions">
+                <button type="button" id="switch-source" class="nav-action" aria-pressed="false"
+                    aria-controls="upload-source-section drive-source-section">
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                        stroke-width="1.8" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M8.5 3h7L23 16l-3.5 6h-15L1 16zM8.5 3 16 16M15.5 3 4.5 22m3.5-6h15"/>
                     </svg>
-                    <svg class="theme-icon-sun" width="16" height="16" viewBox="0 0 24 24" fill="none"
-                        stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"
-                        aria-hidden="true">
-                        <circle cx="12" cy="12" r="4" />
-                        <path
-                            d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" />
+                    <span>Google Drive</span>
+                </button>
+                <nav class="header-actions" aria-label="Main sections">
+                    <button data-tab="convert" class="tab-button nav-action" type="button">Convert</button>
+                    <button data-tab="files" class="tab-button nav-action" type="button">
+                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                            stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+                            <path d="M4 4v16M8 4v16M12 4v16M16 5l5 14"/>
+                        </svg>
+                        Library
+                    </button>
+                </nav>
+                <button id="theme-toggle" class="btn-icon" type="button" aria-label="Switch to light theme">
+                    <svg class="theme-icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                        stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+                        <circle cx="12" cy="12" r="4"/>
+                        <path d="M12 2v2m0 16v2M5 5l1.4 1.4m11.2 11.2L19 19M2 12h2m16 0h2M5 19l1.4-1.4M17.6 6.4 19 5"/>
+                    </svg>
+                    <svg class="theme-icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                        stroke-width="1.8" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>
                     </svg>
                 </button>
             </div>
-        </header>
+        </div>
+    </header>
 
-        <main class="container main-content">
-            <nav class="tabs" aria-label="Main sections">
-                <button data-tab="convert" class="tab-button active" type="button" aria-current="true">Convert</button>
-                <button data-tab="files" class="tab-button" type="button">Library</button>
-            </nav>
-
-            <!-- Active conversions - visible from both tabs while conversions run -->
-            <section id="active-conversions" class="card active-conversions-section hidden" aria-live="polite">
-                <!-- Content managed by ActiveConversionsComponent -->
-            </section>
-
-            <!-- Messages - shared between tabs -->
-            <section id="message-area" class="messages hidden" aria-live="polite">
-                <!-- Content managed by showMessage/clearMessages -->
-            </section>
-
-            <!-- Convert tab -->
-            <section id="convert-panel" class="tab-panel card">
-                <div class="convert-layout">
-                    <div class="convert-section convert-source">
-                        <h2 class="section-title">Source</h2>
-                        <div class="segmented" role="group" aria-label="Video source">
-                            <label class="segmented-option">
-                                <input type="radio" name="videoSource" value="upload" id="source-upload" checked>
-                                Upload file
-                            </label>
-                            <label class="segmented-option">
-                                <input type="radio" name="videoSource" value="drive" id="source-drive">
-                                Google Drive
-                            </label>
-                        </div>
-
-                        <div id="upload-source-section" class="convert-section">
-                            <label id="upload-dropzone" class="dropzone" for="file-upload">
-                                <span class="dropzone-icon" aria-hidden="true">
-                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"
-                                        stroke-linecap="round" stroke-linejoin="round">
-                                        <path d="M12 15V3m0 0 4 4m-4-4-4 4" />
-                                        <path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" />
-                                    </svg>
-                                </span>
-                                <span>Drag &amp; drop a video here, or <strong>browse</strong></span>
-                                <span class="dropzone-hint">Any video format supported by FFmpeg</span>
-                                <input type="file" id="file-upload" accept="video/*" class="sr-only">
-                            </label>
-                            <div id="upload-file-info" class="file-chip hidden">
-                                <span id="upload-file-name" class="file-chip-name"></span>
-                                <span id="upload-file-size" class="file-chip-size"></span>
-                                <button id="upload-clear-btn" class="btn-icon" type="button"
-                                    aria-label="Remove selected file" title="Remove selected file">
-                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
-                                        stroke-linecap="round" aria-hidden="true">
-                                        <path d="M18 6 6 18M6 6l12 12" />
-                                    </svg>
-                                </button>
+    <main class="content-width main-content">
+        <section id="convert-panel" class="tab-panel" aria-label="Convert video">
+            <fieldset id="conversion-options-section" class="converter">
+                <legend class="sr-only">Video and output settings</legend>
+                <div class="format-panels">
+                    <div id="upload-source-section" class="source-panel">
+                        <label id="upload-dropzone" class="dropzone">
+                            <input type="file" id="file-upload" class="sr-only" aria-describedby="source-messages">
+                            <svg width="38" height="38" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                                stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                <path d="M12 15V3m-5 5 5-5 5 5M4 14v5q0 2 2 2h12q2 0 2-2v-5"/>
+                            </svg>
+                            <strong>Drop a video here</strong>
+                            <span class="btn primary">Choose video</span>
+                        </label>
+                        <div id="upload-file-info" class="source-file" hidden>
+                            <span class="panel-label">
+                                <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                                    stroke-width="1.8" stroke-linejoin="round" aria-hidden="true">
+                                    <rect x="2" y="5" width="15" height="14" rx="2"/>
+                                    <path d="m17 10 5-3v10l-5-3"/>
+                                </svg>
+                                Source
+                            </span>
+                            <button id="upload-clear-btn" class="btn-icon" type="button" aria-label="Remove video"
+                                aria-describedby="upload-file-name" title="Remove video">
+                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                                    stroke-linecap="round" aria-hidden="true">
+                                    <path d="m6 6 12 12M18 6 6 18"/>
+                                </svg>
+                            </button>
+                            <span id="source-format" class="format-name"></span>
+                            <div class="source-meta" aria-live="polite">
+                                <span id="upload-file-name"></span>
+                                <span id="upload-file-size"></span>
                             </div>
-                            <div id="upload-progress-container" class="progress-container hidden">
-                                <div class="progress-label">
-                                    <span>Uploading…</span>
-                                    <span id="upload-progress-percent">0%</span>
-                                </div>
-                                <div class="progress-bar">
-                                    <div id="upload-progress-bar" class="progress-bar-fill"></div>
-                                </div>
-                            </div>
-                        </div>
-
-                        <div id="drive-source-section" class="convert-section hidden">
-                            <div class="field">
-                                <label for="folder-id">Google Drive folder ID or URL</label>
-                                <input type="text" id="folder-id"
-                                    placeholder="Folder ID or https://drive.google.com/drive/folders/…">
-                            </div>
-                            <div class="flex flex-wrap gap-2">
-                                <button id="load-videos-btn" class="btn" type="button">Load videos</button>
-                                <button id="reset-folder-id-btn" class="btn ghost" type="button"
-                                    title="Clear the input and restore the server default">Reset</button>
-                            </div>
-                            <p class="note">The folder must be shared with "Anyone with the link can view".</p>
                         </div>
                     </div>
 
-                    <div id="conversion-options-section" class="convert-section convert-options">
-                        <h2 class="section-title">Options</h2>
-                        <!-- Content managed by ConversionFormComponent -->
-                    </div>
-
-                    <div id="drive-video-list-section" class="convert-section convert-list hidden">
-                        <h2 class="section-title">Drive videos</h2>
-                        <div id="video-list">
-                            <!-- Content managed by VideoListComponent -->
+                    <div id="drive-source-section" class="source-panel drive-source hidden">
+                        <div class="field">
+                            <label for="folder-id">Google Drive folder ID or URL</label>
+                            <input type="text" id="folder-id" placeholder="Paste a folder link or ID"
+                                aria-describedby="folder-hint source-messages">
                         </div>
+                        <div class="drive-actions">
+                            <button id="load-videos-btn" class="btn primary" type="button">Load videos</button>
+                            <button id="reset-folder-id-btn" class="btn ghost" type="button"
+                                title="Clear the input and restore the server default">Reset</button>
+                        </div>
+                        <p class="note" id="folder-hint">Share the folder with anyone who has the link.</p>
                     </div>
 
-                    <div class="convert-footer">
-                        <button id="upload-convert-btn" class="btn primary" type="button" disabled>
-                            Upload &amp; convert
-                        </button>
-                        <button id="drive-convert-btn" class="btn primary hidden" type="button" disabled>
-                            Convert selected videos
-                        </button>
+                    <div id="source-messages" class="messages hidden"></div>
+
+                    <div class="output-panel">
+                        <span class="format-arrow" aria-hidden="true">
+                            <svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                                stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+                                <path d="M3 12h18m-7-7 7 7-7 7"/>
+                            </svg>
+                        </span>
+                        <label class="panel-label" for="target-format">
+                            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                                stroke-width="1.8" stroke-linejoin="round" aria-hidden="true">
+                                <path d="M4 3h16v18H4zM4 8h3m10 0h3M4 16h3m10 0h3M8 3v18m8-18v18M8 12h8"/>
+                            </svg>
+                            Output<span class="sr-only"> format</span>
+                        </label>
+                        <div class="format-select">
+                            <select id="target-format" class="format-name" aria-describedby="output-codec">
+                                <option value="mov">MOV</option>
+                                <option value="mp4">MP4</option>
+                            </select>
+                            <svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                                stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                <path d="m6 9 6 6 6-6"/>
+                            </svg>
+                        </div>
+                        <span id="output-codec">H.265</span>
                     </div>
                 </div>
-            </section>
 
-            <!-- Library tab -->
-            <section id="files-panel" class="tab-panel card hidden">
-                <div class="files-section">
-                    <div class="section-heading">
-                        <h2>Converted files</h2>
-                        <p>Download finished conversions, copy share links, or delete files you no longer need.</p>
+                <section id="drive-video-list-section" class="hidden" aria-label="Drive videos">
+                    <div id="video-list"></div>
+                </section>
+
+                <div class="conversion-controls">
+                    <div class="field">
+                        <label for="conversion-quality">Quality</label>
+                        <select id="conversion-quality" class="form-control">
+                            <option value="default">Default (CRF 22, slow)</option>
+                            <option value="high">High (CRF 20, slower)</option>
+                            <option value="fast">Fast (CRF 23, medium)</option>
+                        </select>
                     </div>
-                    <div id="file-list">
-                        <!-- Content managed by FileListComponent -->
+                    <div class="switches">
+                        <label class="switch">
+                            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                                stroke-width="1.8" stroke-linejoin="round" aria-hidden="true">
+                                <path d="M3 12l8-6v12L3 12Zm9 0 9-6v12z"/>
+                            </svg>
+                            Reverse video
+                            <input type="checkbox" id="reverse-video" role="switch">
+                        </label>
+                        <label class="switch">
+                            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                                stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                <path d="M3 9h4l6-5v16l-6-5H3zM17 10l5 5m0-5-5 5"/>
+                            </svg>
+                            Remove sound
+                            <input type="checkbox" id="remove-sound" role="switch" checked>
+                        </label>
                     </div>
+                    <button id="convert-btn" class="btn primary" type="button" disabled>
+                        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                            stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <path d="M4 8h16l-4-4M20 16H4l4 4"/>
+                        </svg>
+                        <span>Convert to MOV</span>
+                    </button>
                 </div>
-            </section>
-        </main>
+                <div id="upload-progress-container" class="progress-container hidden">
+                    <div class="progress-label"><span>Uploading…</span><span id="upload-progress-percent">0%</span></div>
+                    <div class="progress-bar"><div id="upload-progress-bar" class="progress-bar-fill"></div></div>
+                </div>
+            </fieldset>
+        </section>
 
-        <footer class="footer">
-            <div class="container footer-inner">
-                <p>&copy; 2026 Video Converter</p>
-                <p>Conversions run locally on your server — files never leave it.</p>
+        <section id="files-panel" class="tab-panel card hidden">
+            <div class="files-section">
+                <div class="section-heading">
+                    <h2>Library</h2>
+                    <p>Download converted videos, copy links or delete files.</p>
+                </div>
+                <div id="file-list"></div>
             </div>
-        </footer>
-    </div>
+        </section>
 
-    <!-- Main application script -->
+        <section id="active-conversions" class="card active-conversions-section hidden" aria-live="polite"></section>
+        <section id="message-area" class="messages hidden" aria-live="polite"></section>
+    </main>
+
     <script type="module" src="/bundle.js"></script>
 </body>
-
 </html>

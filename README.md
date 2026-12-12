@@ -14,13 +14,27 @@ Convert videos from your device or Google Drive to different formats with a simp
 - 🎬 Convert to MP4 or MOV (H.265) with quality presets
 - 🔄 Reverse videos and remove audio
 - 📊 Real-time conversion progress tracking, with the option to abort
-- 💾 Download, share, and manage converted files from the Library tab
+- 💾 Download, share, and manage converted files in the Library
 - 🌙 Dark theme by default, light theme a click away
 - 🐳 Ready-to-deploy Docker images
 
+## Convert a video
+
+1. Drop a file onto the source panel or select **Choose video**. The browser previews a frame locally when it can decode the video. You can still convert a file without a preview.
+2. Select the large **MOV** or **MP4** label in the output panel to change formats. On phones, the output appears below the source.
+3. Choose a quality preset. **Remove sound** is on by default. Turn it off to keep the audio.
+4. Select **Convert to MOV** or **Convert to MP4** to start uploading. Track progress below the converter and download the result there, or open **Library** later.
+
+For a batch, select **Google Drive** (the triangular Drive icon on phones), paste a shared folder ID or link, then select **Load videos**. Choose the videos to convert with the same settings. Select **Google Drive** again to return to local uploads. Switching sources clears the current selection.
+
 ## Screenshots
 
-<img width="1280" alt="Convert tab in the default dark theme" src="docs/screenshots/convert-dark.png" />
+<p align="center">
+  <a href="docs/screenshots/convert-dark.png"><img width="76%" alt="Desktop view with an MP4 preview beside the MOV output selector and conversion settings below" src="docs/screenshots/convert-dark.png" /></a>
+  <a href="docs/screenshots/convert-mobile.png"><img width="22%" alt="Mobile view with the video, output selector and controls stacked vertically" src="docs/screenshots/convert-mobile.png" /></a>
+</p>
+
+[Sample frame by Mark Harpur on Unsplash](https://unsplash.com/photos/surfer-sits-on-surfboard-watching-sunset-over-ocean-EGCS-nQPnaA)
 
 ## 🚀 Quick Start
 
