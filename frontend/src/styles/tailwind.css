@@ -206,7 +206,16 @@
       font-size: 0.8125rem;
     }
 
-    .nav-action svg {
+    #switch-source {
+      width: 44px;
+      justify-content: center;
+    }
+
+    #switch-source span {
+      @apply sr-only;
+    }
+
+    .tab-button svg {
       display: none;
     }
 
@@ -223,7 +232,6 @@
 
     .header-actions {
       flex-shrink: 0;
-      gap: 0.25rem;
     }
   }
 
@@ -234,10 +242,6 @@
 
     .brand {
       font-size: 0.9375rem;
-    }
-
-    .nav-action {
-      padding-inline: 0.125rem;
     }
   }
 
