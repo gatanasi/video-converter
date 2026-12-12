@@ -98,6 +98,7 @@ describe('UploadSourceComponent', () => {
         ['recording.TS', 'application/typescript'],
         ['recording.MTS', 'text/plain'],
         ['recording.m2ts', 'application/octet-stream'],
+        ['recording.mts', 'model/vnd.mts'],
     ])('accepts mislabeled %s from both sources without previewing it', (name, type) => {
         const file = new File(['clip'], name, { type });
         choose(file);

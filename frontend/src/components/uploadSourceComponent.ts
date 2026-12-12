@@ -3,11 +3,11 @@ import { clearMessages, formatBytes, showMessage } from '../utils/utils.js';
 // Some video containers are registered outside video/*.
 const CONTAINER_TYPES = ['application/mxf', 'application/mp4', 'application/ogg'];
 
-// OS file associations may identify transport streams as source or translation files.
+// OS file associations may identify transport streams as source, translation or 3D model files.
 const STREAM_EXTENSIONS = ['.ts', '.mts', '.m2ts'];
 const STREAM_ALIASES = [
     'text/plain', 'text/vnd.trolltech.linguist', 'text/typescript', 'application/typescript',
-    'application/x-typescript', 'application/octet-stream',
+    'application/x-typescript', 'application/octet-stream', 'model/vnd.mts',
 ];
 
 // Preview support is narrower than the set of formats FFmpeg can convert.
