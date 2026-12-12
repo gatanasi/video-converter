@@ -5,7 +5,7 @@
 FROM node:lts-alpine@sha256:a0b9bf06e4e6193cf7a0f58816cc935ff8c2a908f81e6f1a95432d679c54fbfd AS frontend-builder
 
 # ARG is scoped to this build stage for clarity
-ARG PNPM_VERSION="12.26.0"
+ARG PNPM_VERSION="12.27.0"
 
 WORKDIR /app
 
@@ -62,7 +62,7 @@ RUN --mount=type=cache,target=/go/pkg/mod \
     ./cmd/server/main.go
 
 # Stage 3: Final Runtime Image
-FROM alpine:3.24.4@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
+FROM alpine:3.25.0@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
 
 # Install only necessary runtime dependencies
 RUN apk add --no-cache \
