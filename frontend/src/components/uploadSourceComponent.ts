@@ -112,6 +112,7 @@ export class UploadSourceComponent {
     }
 
     clear(): void {
+        clearMessages(this.messages);
         this.releasePreview();
         this.selection = null;
         this.input.value = '';

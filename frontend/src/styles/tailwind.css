@@ -544,13 +544,29 @@
      ---------------------------------------------------------- */
 
   .messages {
+    position: relative;
+    border-radius: var(--radius-md);
+    background: var(--bg-raised);
+  }
+
+  #source-messages {
+    grid-area: 2 / 1 / auto / -1;
+    margin: var(--gutter) var(--gutter) 0;
+  }
+
+  @media (max-width: 645px) {
+    #source-messages {
+      /* Leave room for the arrow on the top edge of the output panel. */
+      margin-block: 0.75rem calc(var(--arrow-size) / 2 + 0.75rem);
+    }
+  }
+
+  #message-area {
     position: fixed;
     z-index: 11;
     inset: calc(var(--header-height) + 0.5rem) 0 auto;
     margin-inline: auto;
     width: min(92%, 36rem);
-    border-radius: var(--radius-md);
-    background: var(--bg-raised);
     box-shadow: 0 4px 24px #0003;
   }
 

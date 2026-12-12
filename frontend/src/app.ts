@@ -17,6 +17,7 @@ import { Video, ConversionOptions } from './types';
 export class App {
     // DOM Element References
     private messageArea: HTMLElement;
+    private sourceMessages: HTMLElement;
     private activeConversionsContainer: HTMLElement;
     private tabButtons: NodeListOf<HTMLButtonElement>;
     private tabPanels: NodeListOf<HTMLElement>;
@@ -57,6 +58,7 @@ export class App {
     private appAbortController: AbortController = new AbortController();
 
     constructor() {
+        this.sourceMessages = document.getElementById('source-messages')!;
         this.messageArea = document.getElementById('message-area')!;
         this.activeConversionsContainer = document.getElementById('active-conversions')!;
         this.tabButtons = document.querySelectorAll('.tab-button');
@@ -114,9 +116,10 @@ export class App {
         this.conversionFormComponent = new ConversionFormComponent(
             document.querySelector<HTMLFieldSetElement>('#conversion-options-section')!
         );
-        this.uploadSource = new UploadSourceComponent(
-            this.uploadSourceSection, this.messageArea, () => this.updateSelection()
-        );
+        this.uploadSource = new UploadSourceComponent(this.uploadSourceSection, this.sourceMessages, () => {
+            if (this.uploadSource.file) clearMessages(this.messageArea);
+            this.updateSelection();
+        });
 
         // Video list component (for 'convert' tab)
         this.videoListComponent = new VideoListComponent({
@@ -179,6 +182,7 @@ export class App {
     private clearDriveSelection(): void {
         // A previous folder response must not repopulate a reset or reopened source.
         this.driveRequest++;
+        clearMessages(this.sourceMessages);
         this.loadVideosBtn.disabled = false;
         this.loadVideosBtn.textContent = 'Load videos';
         this.videoListComponent.clear();
@@ -218,9 +222,10 @@ export class App {
         // Only proceed if Drive is the selected source
         if (this.currentVideoSource !== 'drive') return;
 
+        clearMessages(this.messageArea);
         const folderId = configManager.extractFolderId(this.folderIdInput.value);
         if (!folderId) {
-            showMessage(this.messageArea, 'Please enter a valid Google Drive folder ID or URL.', 'error');
+            showMessage(this.sourceMessages, 'Please enter a valid Google Drive folder ID or URL.', 'error');
             this.folderIdInput.focus();
             return;
         }
@@ -228,7 +233,7 @@ export class App {
         const request = ++this.driveRequest;
         this.loadVideosBtn.disabled = true;
         this.loadVideosBtn.textContent = 'Loading…';
-        showMessage(this.messageArea, 'Loading videos from Google Drive...', 'info', 0); // Don't auto-hide
+        showMessage(this.sourceMessages, 'Loading videos from Google Drive...', 'info', 0); // Don't auto-hide
 
         try {
             const videos: Video[] = await apiService.listVideos(folderId);
@@ -236,12 +241,12 @@ export class App {
             this.videoListComponent.displayVideos(videos);
             this.selectedDriveVideos = []; // Reset selection when loading new videos
             this.updateSelection();
-            clearMessages(this.messageArea);
+            clearMessages(this.sourceMessages);
         } catch (error: unknown) {
             if (request !== this.driveRequest) return;
             console.error('Error loading videos:', error);
             const errorMessage = error instanceof Error ? error.message : 'Unknown error';
-            showMessage(this.messageArea, `Failed to load videos: ${errorMessage}`, 'error');
+            showMessage(this.sourceMessages, `Failed to load videos: ${errorMessage}`, 'error');
         } finally {
             if (request === this.driveRequest) {
                 this.loadVideosBtn.disabled = false;
@@ -392,7 +397,7 @@ export class App {
             if (isStale()) return;
             this.folderIdInput.value = defaultDriveFolderId;
             if (reason === 'reset') {
-                showMessage(this.messageArea, defaultDriveFolderId
+                showMessage(this.sourceMessages, defaultDriveFolderId
                     ? 'Folder ID input cleared. Server default loaded.'
                     : 'Folder ID input cleared.', 'info');
             }
@@ -400,7 +405,7 @@ export class App {
             if (isStale()) return;
             console.error('Error loading server configuration:', error);
             if (reason === 'reset') {
-                showMessage(this.messageArea, 'Folder ID input cleared, but failed to load server default.', 'warning');
+                showMessage(this.sourceMessages, 'Folder ID input cleared, but failed to load server default.', 'warning');
             } else {
                 const message = error instanceof Error ? error.message : 'Failed to load server configuration.';
                 showMessage(this.messageArea, message, 'error');

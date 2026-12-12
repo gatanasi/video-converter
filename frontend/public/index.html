@@ -70,7 +70,7 @@
                 <div class="format-panels">
                     <div id="upload-source-section" class="source-panel">
                         <label id="upload-dropzone" class="dropzone">
-                            <input type="file" id="file-upload" class="sr-only">
+                            <input type="file" id="file-upload" class="sr-only" aria-describedby="source-messages">
                             <svg width="38" height="38" viewBox="0 0 24 24" fill="none" stroke="currentColor"
                                 stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                                 <path d="M12 15V3m-5 5 5-5 5 5M4 14v5q0 2 2 2h12q2 0 2-2v-5"/>
@@ -106,7 +106,7 @@
                         <div class="field">
                             <label for="folder-id">Google Drive folder ID or URL</label>
                             <input type="text" id="folder-id" placeholder="Paste a folder link or ID"
-                                aria-describedby="folder-hint">
+                                aria-describedby="folder-hint source-messages">
                         </div>
                         <div class="drive-actions">
                             <button id="load-videos-btn" class="btn primary" type="button">Load videos</button>
@@ -115,6 +115,8 @@
                         </div>
                         <p class="note" id="folder-hint">Share the folder with anyone who has the link.</p>
                     </div>
+
+                    <div id="source-messages" class="messages hidden"></div>
 
                     <div class="output-panel">
                         <span class="format-arrow" aria-hidden="true">

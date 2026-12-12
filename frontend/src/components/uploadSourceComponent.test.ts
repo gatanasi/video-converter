@@ -13,7 +13,7 @@ describe('UploadSourceComponent', () => {
         container = document.getElementById('upload-source-section')!;
         input = container.querySelector('input[type=file]')!;
         stubPreview();
-        source = new UploadSourceComponent(container, document.getElementById('message-area')!, onChange);
+        source = new UploadSourceComponent(container, document.getElementById('source-messages')!, onChange);
     });
 
     afterEach(() => {
@@ -39,7 +39,7 @@ describe('UploadSourceComponent', () => {
             { kind: 'file', webkitGetAsEntry: () => ({ isDirectory: true } as FileSystemDirectoryEntry) },
         ]);
         expect(source.file).toBe(file);
-        expect(document.querySelector('#message-area')?.textContent).toContain('folder');
+        expect(document.querySelector('#source-messages')?.textContent).toContain('folder');
     });
 
     it('keeps the replacement highlight until the drag leaves the panel', () => {
@@ -60,9 +60,11 @@ describe('UploadSourceComponent', () => {
 
         expect(input.value).toBe('');
         expect(source.file).toBe(original);
-        expect(document.getElementById('message-area')?.textContent).toContain('document.mp4');
+        expect(document.getElementById('source-messages')?.textContent).toContain('document.mp4');
         expect(URL.createObjectURL).toHaveBeenCalledTimes(1);
         expect(URL.revokeObjectURL).not.toHaveBeenCalled();
+        container.querySelector('button')!.click();
+        expect(document.getElementById('source-messages')?.textContent).toBe('');
     });
 
     it('keeps unknown formats available for conversion without creating a browser URL', () => {
@@ -133,7 +135,7 @@ describe('UploadSourceComponent', () => {
         choose(file);
         drop(new File([], 'bad.txt', { type: 'text/plain' }));
         expect(source.file).toBe(file);
-        expect(document.getElementById('message-area')?.textContent).toContain('bad.txt');
+        expect(document.getElementById('source-messages')?.textContent).toContain('bad.txt');
         drop(new File([], 'video.unusuallylong', { type: 'video/mp4' }));
         expect(URL.revokeObjectURL).toHaveBeenCalledTimes(1);
         expect(container.querySelector('#source-format')?.textContent).toBe('Video');

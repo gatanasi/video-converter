@@ -23,9 +23,9 @@ describe('Video conversion page', () => {
     let folder: HTMLInputElement;
     const file = new File(['clip'], 'ocean.mp4', { type: 'video/mp4' });
 
-    function chooseFile() {
+    function chooseFile(selection = file) {
         const input = document.querySelector<HTMLInputElement>('#file-upload')!;
-        Object.defineProperty(input, 'files', { value: [file] });
+        Object.defineProperty(input, 'files', { configurable: true, value: [selection] });
         input.dispatchEvent(new Event('change'));
     }
 
@@ -72,6 +72,16 @@ describe('Video conversion page', () => {
             expect.objectContaining({ targetFormat: 'mp4', removeSound: true }), expect.any(Function));
         expect(document.querySelector<HTMLElement>('#upload-file-info')?.hidden).toBe(true);
         expect(window.scrollTo).not.toHaveBeenCalled();
+    });
+
+    it('clears a previous upload failure when a new file is selected', async () => {
+        vi.mocked(apiService.uploadAndConvert).mockResolvedValueOnce({ success: false, error: 'Try again' });
+        chooseFile();
+        await app.submitUploadConversion();
+        const messages = document.querySelector('#message-area')!;
+        expect(messages.textContent).toContain('Try again');
+        chooseFile(new File(['other'], 'another.mp4', { type: 'video/mp4' }));
+        expect(messages.textContent).toBe('');
     });
 
     it('switches to a Drive batch, submits both videos and returns to an empty device picker', async () => {
@@ -135,6 +145,36 @@ describe('Video conversion page', () => {
         expect(document.querySelector('#upload-file-name')?.textContent).toBe(file.name);
     });
 
+    it('keeps folder validation and load feedback with the field and clears it on retry', async () => {
+        switchSource.click();
+        const feedback = document.querySelector('.format-panels #source-messages');
+        await app.loadVideosFromDrive();
+        expect(feedback?.textContent).toContain('valid Google Drive folder');
+        expect(folder.getAttribute('aria-describedby')?.split(' ')).toEqual(['folder-hint', feedback!.id]);
+        expect(document.activeElement).toBe(folder);
+
+        folder.value = 'abcdefghijk';
+        vi.mocked(apiService.listVideos).mockRejectedValueOnce(new Error('Access denied')).mockResolvedValueOnce([]);
+        const pending = app.loadVideosFromDrive();
+        expect(feedback?.textContent).toContain('Loading videos');
+        await pending;
+        expect(feedback?.querySelector('[role=alert]')?.textContent).toContain('Access denied');
+        expect(document.querySelector('#message-area')?.textContent).toBe('');
+        await app.loadVideosFromDrive();
+        expect(feedback?.textContent).toBe('');
+    });
+
+    it('keeps a rejected file beside the picker and clears the error on source change', () => {
+        const input = document.querySelector<HTMLInputElement>('#file-upload')!;
+        chooseFile(new File(['text'], 'bad.txt', { type: 'text/plain' }));
+        const feedback = document.querySelector('.format-panels #source-messages');
+        expect(feedback?.textContent).toContain('bad.txt');
+        expect(input.getAttribute('aria-describedby')).toBe(feedback!.id);
+        expect(document.querySelector('#message-area')?.textContent).toBe('');
+        switchSource.click();
+        expect(feedback?.textContent).toBe('');
+    });
+
     it('ignores a Drive folder response after the user resets the source', async () => {
         switchSource.click();
         folder.value = 'abcdefghijk';
@@ -161,7 +201,7 @@ describe('Video conversion page', () => {
         const second = app.loadVideosFromDrive();
         await Promise.all([first, reset]);
         expect(load.disabled).toBe(true);
-        expect(document.querySelector('#message-area')?.textContent).toContain('Loading videos');
+        expect(document.querySelector('#source-messages')?.textContent).toContain('Loading videos');
         finish();
         await second;
         expect(load.disabled).toBe(false);
@@ -193,6 +233,7 @@ describe('Video conversion page', () => {
         switchSource.click();
         await pending;
         expect(folder.value).toBe('');
+        expect(document.querySelector('#source-messages')?.textContent).toBe('');
         expect(document.querySelector('#message-area')?.textContent).toBe('');
     });
 });
