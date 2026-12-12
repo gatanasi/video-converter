@@ -101,6 +101,41 @@ describe('Video conversion page', () => {
         expect(feedback.textContent).toBe('');
     });
 
+    it.each(['rejection', 'response'])('shows pending uploads and %s failures in Library', async outcome => {
+        const upload = vi.mocked(apiService.uploadAndConvert);
+        if (outcome === 'rejection') upload.mockRejectedValueOnce(new Error('Too large'));
+        else upload.mockResolvedValueOnce({ success: false, error: 'Too large' });
+        chooseFile();
+        convert.click();
+        app.activateTab('files');
+        const library = document.querySelector('#files-panel')!;
+        expect(library.querySelector('[role=status]')?.textContent).toContain('Uploading');
+        await vi.waitFor(() => expect(switchSource.disabled).toBe(false));
+        expect(library.querySelector('[role=status]')).toBeNull();
+        expect(library.querySelector('[role=alert]')?.textContent).toContain('ocean.mp4');
+        expect(library.querySelector('[role=alert]')?.textContent).toContain('Convert');
+        app.activateTab('convert');
+        expect(library.querySelector('[role=alert]')).toBeNull();
+        expect(feedback.textContent).toContain('Too large');
+        expect(messages.textContent).toBe('');
+    });
+
+    it('removes pending Library feedback on success and clears the success on source switch', async () => {
+        vi.mocked(apiService.uploadAndConvert).mockResolvedValueOnce({ success: true });
+        chooseFile();
+        convert.click();
+        app.activateTab('files');
+        app.activateTab('convert');
+        app.activateTab('files');
+        expect(document.querySelector('#files-panel [role=status]')).not.toBeNull();
+        await vi.waitFor(() => expect(switchSource.disabled).toBe(false));
+        expect(document.querySelector('#files-panel [role=status]')).toBeNull();
+        expect(messages.textContent).toContain('Converting ocean.mp4');
+        app.activateTab('convert');
+        switchSource.click();
+        expect(messages.textContent).toBe('');
+    });
+
     it('switches to a Drive batch, submits both videos and returns to an empty device picker', async () => {
         vi.mocked(apiService.listVideos).mockResolvedValue([
             { id: 'first', name: 'one.mp4' }, { id: 'second', name: 'two.webm' },

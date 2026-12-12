@@ -34,13 +34,14 @@ const messageFocus = new WeakMap<HTMLElement, () => void>();
  * @param {String} text - The message text.
  * @param {String} [type='info'] - Message type ('info', 'success', 'warning', 'error').
  * @param {Number} [timeout=5000] - Auto-hide delay in ms for 'info' and 'success'. 0 to disable.
+ * @returns A function that clears only this message, leaving any replacement intact.
  */
 export function showMessage(
     container: HTMLElement,
     text: string,
     type: MessageType = 'info',
     timeout: number = 5000
-): void {
+): () => void {
     clearMessages(container);
 
     const message: HTMLDivElement = document.createElement('div');
@@ -62,19 +63,21 @@ export function showMessage(
             if (document.activeElement === document.body && previous instanceof HTMLElement) previous.focus();
         });
     });
-    dismiss.addEventListener('click', () => clearMessages(container));
     // Input descriptions reference only the text, never the dismiss button.
     const target = container.querySelector('[data-message-text]') ?? container;
+    const clear = () => {
+        if (message.parentNode === target) clearMessages(container);
+    };
+    dismiss.addEventListener('click', clear);
     target.append(message);
     container.append(dismiss);
     container.classList.remove('hidden');
 
     // Auto-hide non-error messages
     if ((type === 'success' || type === 'info') && timeout > 0) {
-        setTimeout(() => {
-            if (message.parentNode === target) clearMessages(container);
-        }, timeout);
+        setTimeout(clear, timeout);
     }
+    return clear;
 }
 
 /**

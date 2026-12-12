@@ -18,6 +18,7 @@ export class App {
     // DOM Element References
     private messageArea: HTMLElement;
     private sourceMessages: HTMLElement;
+    private librarySubmission: HTMLElement;
     private activeConversionsContainer: HTMLElement;
     private tabButtons: NodeListOf<HTMLButtonElement>;
     private tabPanels: NodeListOf<HTMLElement>;
@@ -59,6 +60,7 @@ export class App {
 
     constructor() {
         this.sourceMessages = document.getElementById('source-messages')!;
+        this.librarySubmission = document.getElementById('library-submission')!;
         this.messageArea = document.getElementById('message-area')!;
         this.activeConversionsContainer = document.getElementById('active-conversions')!;
         this.tabButtons = document.querySelectorAll('.tab-button');
@@ -216,12 +218,22 @@ export class App {
         clearMessages(this.messageArea);
         this.switchSourceBtn.disabled = true;
         this.conversionFormComponent.setBusy(isDrive ? 'Starting…' : 'Uploading…');
+        const clearPending = showMessage(this.librarySubmission,
+            isDrive ? 'Starting Drive conversions…' : 'Uploading video…', 'info', 0);
         try {
             if (isDrive) await this.submitDriveConversion();
             else await this.submitUploadConversion();
         } finally {
+            clearPending();
             this.switchSourceBtn.disabled = false;
             this.conversionFormComponent.setBusy(null);
+        }
+    }
+
+    private showSubmissionFailure(detail: string, summary: string, type: 'warning' | 'error' = 'error'): void {
+        showMessage(this.sourceMessages, detail, type);
+        if (this.currentTab === 'files') {
+            showMessage(this.librarySubmission, `${summary} Open Convert to retry.`, type);
         }
     }
 
@@ -295,8 +307,8 @@ export class App {
         const started = videoCount - failures.length;
         const summary = `Started ${started} Drive conversion${started === 1 ? '' : 's'}.`;
         if (failures.length) {
-            showMessage(this.sourceMessages, `${summary} ${failures.length} failed. ${failures[0]}`,
-                started ? 'warning' : 'error');
+            const result = `${summary} ${failures.length} failed.`;
+            this.showSubmissionFailure(`${result} ${failures[0]}`, result, started ? 'warning' : 'error');
         } else {
             showMessage(this.messageArea, `${summary} Track progress below.`, 'success');
         }
@@ -318,6 +330,7 @@ export class App {
 
         const options: ConversionOptions = this.conversionFormComponent.getConversionOptions();
         const file = this.uploadSource.file;
+        const failureSummary = `Upload of ${file.name} failed.`;
 
         // Show and reset progress bar
         this.uploadProgressContainer.classList.remove('hidden');
@@ -346,18 +359,16 @@ export class App {
                 // Clear file input after successful start
                 this.uploadSource.clear();
             } else {
-                showMessage(
-                    this.sourceMessages,
+                this.showSubmissionFailure(
                     `Upload/conversion failed for ${file.name}: ${response.error || 'Unknown error'}`,
-                    'error'
+                    failureSummary
                 );
             }
         } catch (error: unknown) {
             const errorMessage = error instanceof Error ? error.message : 'Unknown error';
-            showMessage(
-                this.sourceMessages,
+            this.showSubmissionFailure(
                 `Error starting upload/conversion for ${file.name}: ${errorMessage}`,
-                'error'
+                failureSummary
             );
             console.error(`Upload/conversion start error for ${file.name}:`, error);
         } finally {
@@ -423,6 +434,8 @@ export class App {
         if (tabId === 'files') {
             this.fileListComponent.loadFiles();
         } else if (tabId === 'convert') {
+            // Returning to Convert reveals the detailed failure. Keep any pending notice for a round trip.
+            if (!this.switchSourceBtn.disabled) clearMessages(this.librarySubmission);
             // Ensure correct source sections are visible when switching TO convert tab
             this.updateSourceVisibility();
         }

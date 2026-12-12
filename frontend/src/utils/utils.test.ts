@@ -77,6 +77,14 @@ describe('showMessage / clearMessages', () => {
         expect(container.classList.contains('hidden')).toBe(true);
     });
 
+    it('keeps a replacement error when the previous success expires', () => {
+        showMessage(container, 'Started', 'success');
+        vi.advanceTimersByTime(2000);
+        showMessage(container, 'Abort failed', 'error');
+        vi.advanceTimersByTime(5000);
+        expect(container.querySelector('[role=alert]')?.textContent).toBe('Abort failed');
+    });
+
     it('lets the user dismiss a persistent error', () => {
         showMessage(container, 'Error', 'error');
         container.querySelector<HTMLButtonElement>('button[aria-label="Dismiss message"]')!.click();
