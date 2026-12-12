@@ -93,6 +93,28 @@ describe('UploadSourceComponent', () => {
         expect(input.accept.split(',')).toContain(type);
     });
 
+    it.each([
+        ['recording.ts', 'text/vnd.trolltech.linguist'],
+        ['recording.TS', 'application/typescript'],
+        ['recording.MTS', 'text/plain'],
+        ['recording.m2ts', 'application/octet-stream'],
+    ])('accepts mislabeled %s from both sources without previewing it', (name, type) => {
+        const file = new File(['clip'], name, { type });
+        choose(file);
+        expect(source.file).toBe(file);
+        source.clear();
+        drop(file);
+        expect(source.file).toBe(file);
+        expect(input.accept.split(',')).toContain(name.slice(name.lastIndexOf('.')).toLowerCase());
+        expect(URL.createObjectURL).not.toHaveBeenCalled();
+    });
+
+    it('rejects unrelated MIME types even with a transport stream extension', () => {
+        choose(new File(['markup'], 'page.ts', { type: 'text/html' }));
+        expect(source.file).toBeNull();
+        expect(URL.createObjectURL).not.toHaveBeenCalled();
+    });
+
     it('previews a local video without playing it, then releases it and restores the picker', () => {
         const file = new File(['abcd'], 'trip.final.Mp4', { type: 'video/mp4' });
         choose(file);
@@ -119,9 +141,11 @@ describe('UploadSourceComponent', () => {
         expect(onChange).toHaveBeenCalledTimes(2);
     });
 
-    it('can convert a dropped file even if the browser cannot show a frame', () => {
-        const file = new File([], 'clip.mkv', { type: 'video/x-matroska' });
+    it.each(['video/matroska', 'video/x-matroska'])('keeps %s convertible after a preview error', type => {
+        const file = new File([], 'clip.mkv', { type });
         drop(file);
+        expect(input.accept.split(',')).toContain('.mkv');
+        expect(vi.mocked(URL.createObjectURL).mock.calls[0][0]).toMatchObject({ type });
         container.querySelector('video')!.dispatchEvent(new Event('error'));
         expect(source.file).toBe(file);
         expect(container.querySelector('#source-format')?.textContent).toBe('MKV');

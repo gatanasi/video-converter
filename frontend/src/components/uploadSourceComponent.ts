@@ -3,9 +3,16 @@ import { clearMessages, formatBytes, showMessage } from '../utils/utils.js';
 // Some video containers are registered outside video/*.
 const CONTAINER_TYPES = ['application/mxf', 'application/mp4', 'application/ogg'];
 
+// OS file associations may identify transport streams as source or translation files.
+const STREAM_EXTENSIONS = ['.ts', '.mts', '.m2ts'];
+const STREAM_ALIASES = [
+    'text/plain', 'text/vnd.trolltech.linguist', 'text/typescript', 'application/typescript',
+    'application/x-typescript', 'application/octet-stream',
+];
+
 // Preview support is narrower than the set of formats FFmpeg can convert.
 const PREVIEW_TYPES = [
-    'video/mp4', 'video/webm', 'video/ogg', 'video/quicktime', 'video/x-m4v', 'video/x-matroska',
+    'video/mp4', 'video/webm', 'video/ogg', 'video/quicktime', 'video/x-m4v', 'video/matroska', 'video/x-matroska',
 ] as const;
 
 /** Owns the local selection and its optional, silent first frame. */
@@ -23,7 +30,7 @@ export class UploadSourceComponent {
         private readonly onChange: () => void,
     ) {
         this.input = container.querySelector('#file-upload')!;
-        this.input.accept = ['video/*', '.mxf', ...CONTAINER_TYPES].join(',');
+        this.input.accept = ['video/*', '.mxf', '.mkv', ...STREAM_EXTENSIONS, ...CONTAINER_TYPES].join(',');
         this.picker = container.querySelector('#upload-dropzone')!;
         this.details = container.querySelector('#upload-file-info')!;
         this.removeButton = container.querySelector('#upload-clear-btn')!;
@@ -67,7 +74,9 @@ export class UploadSourceComponent {
 
     private select(file: File, isDirectory = false): void {
         if (this.input.matches(':disabled')) return;
-        const isVideo = !file.type || file.type.startsWith('video/') || CONTAINER_TYPES.includes(file.type);
+        const isStream = STREAM_ALIASES.includes(file.type)
+            && STREAM_EXTENSIONS.some(extension => file.name.toLowerCase().endsWith(extension));
+        const isVideo = !file.type || file.type.startsWith('video/') || CONTAINER_TYPES.includes(file.type) || isStream;
         if (isDirectory || !isVideo) {
             this.input.value = '';
             showMessage(this.messages, `"${file.name}" does not look like a video file.`, 'error');
