@@ -1,5 +1,22 @@
 # Changelog
 
+## [3.0.5](https://github.com/gatanasi/video-converter/compare/v3.0.4...v3.0.5) (2026-12-12)
+
+
+### Bug Fixes
+
+* **conversion:** re-encode non-AAC audio to AAC for MP4/MOV outputs ([#408](https://github.com/gatanasi/video-converter/issues/408)) ([6da35e1](https://github.com/gatanasi/video-converter/commit/6da35e1e58ddd6bfc7b4a79dc723e5eeb120ecb8))
+
+
+### Miscellaneous Chores
+
+* **deps:** lock file maintenance ([#403](https://github.com/gatanasi/video-converter/issues/403)) ([beb3a40](https://github.com/gatanasi/video-converter/commit/beb3a404bfc928d60014aaa309c8ad72819c05bb))
+* **deps:** lock file maintenance ([#412](https://github.com/gatanasi/video-converter/issues/412)) ([c96170f](https://github.com/gatanasi/video-converter/commit/c96170f7ba01c7874556a2298367321a272faa1c))
+* **deps:** update actions/setup-node action to v7.2.0 ([#405](https://github.com/gatanasi/video-converter/issues/405)) ([b685f86](https://github.com/gatanasi/video-converter/commit/b685f861b3cbcb47ca06f26ba738a51fff67f93a))
+* **deps:** update alpine docker tag to v3.25.0 ([#409](https://github.com/gatanasi/video-converter/issues/409)) ([e621a41](https://github.com/gatanasi/video-converter/commit/e621a41004404c7bb97e43bf1c7b1948ba3c8791))
+* **deps:** update dependency pnpm to v12.27.0 ([#410](https://github.com/gatanasi/video-converter/issues/410)) ([781a838](https://github.com/gatanasi/video-converter/commit/781a838db05edac6a457426a3a83253d3ac2482c))
+* **deps:** update npm non-major devdependencies ([#406](https://github.com/gatanasi/video-converter/issues/406)) ([f41eee3](https://github.com/gatanasi/video-converter/commit/f41eee33dd60614aff80634c93156d1324b3bd60))
+
 ## [3.0.4](https://github.com/gatanasi/video-converter/compare/v3.0.3...v3.0.4) (2026-12-03)
 
 
