@@ -30,7 +30,7 @@
   --bg-inset: #1b3836;
   --bg-hover: #244744;
   --border: #33514e;
-  --border-strong: #52716b;
+  --border-strong: #63847e;
   --text: #edfff6;
   --text-muted: #aec9c3;
   --text-faint: #99b9b3;
@@ -57,7 +57,7 @@
   --bg-inset: #e9f3ed;
   --bg-hover: #d3e8df;
   --border: #bfd6c8;
-  --border-strong: #819e91;
+  --border-strong: #6d8a7e;
   --text: #0a322b;
   --text-muted: #36665c;
   --text-faint: #486960;
@@ -74,6 +74,7 @@
   html {
     scrollbar-gutter: stable;
     --header-height: 78px;
+    scroll-padding-top: calc(var(--header-height) + 1rem);
   }
 
   body {
@@ -486,6 +487,23 @@
     background: var(--danger);
   }
 
+  @media (forced-colors: active) {
+    #switch-source {
+      border: 1px solid transparent;
+    }
+
+    #switch-source[aria-pressed="true"] {
+      border-color: currentColor;
+    }
+
+    .progress-bar-fill, .multi-progress-bar {
+      forced-color-adjust: none;
+      --accent: Highlight;
+      --success: Highlight;
+      --danger: Highlight;
+    }
+  }
+
   .multi-progress-error,
   .multi-progress-status {
     margin-top: 0.5rem;
@@ -700,6 +718,10 @@
 
   /* Card-style rows on small screens */
   @media (max-width: 800px) {
+    /* The visible batch buttons replace this control. Keep the column names available. */
+    #header-checkbox {
+      display: none;
+    }
 
     .data-table thead {
       position: absolute;

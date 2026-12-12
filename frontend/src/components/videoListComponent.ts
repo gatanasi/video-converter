@@ -82,6 +82,7 @@ export class VideoListComponent {
         thead.innerHTML = `
             <tr>
                 <th class="video-select">
+                    <span class="sr-only">Selection</span>
                     <input type="checkbox" id="header-checkbox" aria-label="Select all videos" title="Select/Deselect All">
                 </th>
                 <th class="video-name">Name</th>

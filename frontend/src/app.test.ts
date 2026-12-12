@@ -239,6 +239,10 @@ describe('Video conversion page', () => {
         ]);
         chooseFile();
         expect(switchSource.closest('nav')).toBeNull();
+        expect(switchSource.title).toBe('Google Drive');
+        expect(switchSource.getAttribute('aria-controls')?.split(' ')).toEqual([
+            'upload-source-section', 'drive-source-section', 'drive-video-list-section',
+        ]);
         expect(switchSource.getAttribute('aria-pressed')).toBe('false');
         switchSource.click();
         expect(switchSource.getAttribute('aria-pressed')).toBe('true');
