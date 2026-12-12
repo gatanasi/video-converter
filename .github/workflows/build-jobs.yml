@@ -160,6 +160,10 @@ jobs:
         working-directory: ./backend
         run: test -z "$(gofmt -l .)" || (echo "Go code is not formatted. Run 'gofmt -w .' "; exit 1)
 
+      # The conversion tests run real ffmpeg/ffprobe; they fail rather than skip in CI without it
+      - name: Install ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+
       - name: Run backend tests
         working-directory: ./backend
         run: go test -v ./...
