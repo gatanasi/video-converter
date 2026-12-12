@@ -80,32 +80,38 @@ func (c *VideoConverter) QueueJob(job models.ConversionJob) error {
 	}
 }
 
-// getVideoDuration uses ffprobe to get the duration of a video file in seconds.
-func getVideoDuration(filePath string) (float64, error) {
+// runFFprobe runs ffprobe on filePath with the given arguments and returns its trimmed stdout.
+func runFFprobe(filePath string, args ...string) (string, error) {
 	// Use a context with timeout for ffprobe
 	ctx, cancel := context.WithTimeout(context.Background(), constants.FFprobeTimeout)
 	defer cancel()
 
-	cmd := exec.CommandContext(ctx, "ffprobe",
-		"-v", "error", // Only show errors
-		"-show_entries", "format=duration", // Get duration from format section
-		"-of", "default=noprint_wrappers=1:nokey=1", // Output only the value
-		filePath,
-	)
-
-	outputBytes, err := cmd.Output()
+	cmdArgs := append([]string{"-v", "error"}, args...) // Only show errors
+	cmdArgs = append(cmdArgs, filePath)
+	outputBytes, err := exec.CommandContext(ctx, "ffprobe", cmdArgs...).Output()
 	if ctx.Err() == context.DeadlineExceeded {
-		return 0, fmt.Errorf("ffprobe timed out getting duration for %s", filepath.Base(filePath))
+		return "", fmt.Errorf("ffprobe timed out for %s", filepath.Base(filePath))
 	}
 	if err != nil {
 		// Log the specific ffprobe error if available
 		if exitErr, ok := err.(*exec.ExitError); ok {
-			return 0, fmt.Errorf("ffprobe failed for %s: %v, stderr: %s", filepath.Base(filePath), err, string(exitErr.Stderr))
+			return "", fmt.Errorf("ffprobe failed for %s: %v, stderr: %s", filepath.Base(filePath), err, string(exitErr.Stderr))
 		}
-		return 0, fmt.Errorf("ffprobe failed for %s: %w", filepath.Base(filePath), err)
+		return "", fmt.Errorf("ffprobe failed for %s: %w", filepath.Base(filePath), err)
+	}
+	return strings.TrimSpace(string(outputBytes)), nil
+}
+
+// getVideoDuration uses ffprobe to get the duration of a video file in seconds.
+func getVideoDuration(filePath string) (float64, error) {
+	durationStr, err := runFFprobe(filePath,
+		"-show_entries", "format=duration", // Get duration from format section
+		"-of", "default=noprint_wrappers=1:nokey=1", // Output only the value
+	)
+	if err != nil {
+		return 0, err
 	}
 
-	durationStr := strings.TrimSpace(string(outputBytes))
 	duration, err := strconv.ParseFloat(durationStr, 64)
 	if err != nil {
 		return 0, fmt.Errorf("failed to parse ffprobe duration output '%s': %w", durationStr, err)
@@ -117,6 +123,46 @@ func getVideoDuration(filePath string) (float64, error) {
 
 	log.Printf("Detected duration for %s: %.2f seconds", filepath.Base(filePath), duration)
 	return duration, nil
+}
+
+// probeAudioCodecs returns the codec name of each audio stream in a file, in stream order.
+func probeAudioCodecs(filePath string) ([]string, error) {
+	output, err := runFFprobe(filePath,
+		"-select_streams", "a", // Audio streams only
+		"-show_entries", "stream=codec_name",
+		"-of", "csv=p=0", // One codec name per line
+	)
+	if err != nil {
+		return nil, err
+	}
+	return strings.Fields(output), nil
+}
+
+// selectAudioCodec chooses the FFmpeg audio codec for an MP4/MOV output that keeps the
+// source sound. Stream copy is used only when every source audio stream is AAC, which
+// QuickTime and iOS decode; anything else (Vorbis, Opus, ...) is re-encoded to AAC.
+// Unknown or absent source codecs also get "aac", the safe default.
+func selectAudioCodec(sourceCodecs []string) string {
+	if len(sourceCodecs) == 0 {
+		return "aac"
+	}
+	for _, codec := range sourceCodecs {
+		if codec != "aac" {
+			return "aac"
+		}
+	}
+	return "copy"
+}
+
+// keptAudioCodec probes the input and returns the audio codec to use when keeping its sound.
+func keptAudioCodec(inputPath, conversionID string) string {
+	sourceCodecs, err := probeAudioCodecs(inputPath)
+	if err != nil {
+		log.Printf("WARN [job %s]: Could not probe audio codecs: %v. Re-encoding audio to AAC.", conversionID, err)
+	}
+	codec := selectAudioCodec(sourceCodecs)
+	log.Printf("Audio for job %s: source codecs %v -> -c:a %s", conversionID, sourceCodecs, codec)
+	return codec
 }
 
 // convertVideo performs the actual video conversion using FFmpeg.
@@ -184,10 +230,11 @@ func (c *VideoConverter) convertVideo(job models.ConversionJob) {
 		ffmpegArgs = append(ffmpegArgs, "-an") // No audio
 	} else {
 		if job.ReverseVideo {
-			ffmpegArgs = append(ffmpegArgs, "-af", "areverse") // Reverse audio to match video
+			// Reverse audio to match video. Filtering forces a re-encode, and the MP4/MOV muxers default to AAC.
+			ffmpegArgs = append(ffmpegArgs, "-af", "areverse")
 		} else {
-			// Default: copy audio stream without re-encoding if possible
-			ffmpegArgs = append(ffmpegArgs, "-c:a", "copy")
+			// Default: copy audio if Apple players can decode it, otherwise re-encode to AAC
+			ffmpegArgs = append(ffmpegArgs, "-c:a", keptAudioCodec(inputPath, conversionID))
 		}
 	}
 
