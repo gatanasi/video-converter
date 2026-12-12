@@ -102,6 +102,7 @@ describe('showMessage / clearMessages', () => {
     it('leaves focus alone when a message expires while editing elsewhere', () => {
         origin.focus();
         showMessage(container, 'Saved');
+        container.querySelector('button')!.focus();
         field.focus();
         vi.advanceTimersByTime(5000);
         expect(document.activeElement).toBe(field);

@@ -63,13 +63,16 @@ export function showMessage(
         });
     });
     dismiss.addEventListener('click', () => clearMessages(container));
-    container.append(message, dismiss);
+    // Input descriptions reference only the text, never the dismiss button.
+    const target = container.querySelector('[data-message-text]') ?? container;
+    target.append(message);
+    container.append(dismiss);
     container.classList.remove('hidden');
 
     // Auto-hide non-error messages
     if ((type === 'success' || type === 'info') && timeout > 0) {
         setTimeout(() => {
-            if (message.parentNode === container) clearMessages(container);
+            if (message.parentNode === target) clearMessages(container);
         }, timeout);
     }
 }
@@ -81,7 +84,8 @@ export function showMessage(
 export function clearMessages(container: HTMLElement): void {
     const restore = container.contains(document.activeElement) ? messageFocus.get(container) : undefined;
     messageFocus.delete(container);
-    container.replaceChildren();
+    container.querySelector('.message')?.remove();
+    container.querySelector('button')?.remove();
     container.classList.add('hidden');
     restore?.();
 }

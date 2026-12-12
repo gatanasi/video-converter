@@ -179,12 +179,16 @@ export class App {
         if (this.currentVideoSource === 'drive') this.folderIdInput.focus();
     }
 
-    private clearDriveSelection(): void {
-        // A previous folder response must not repopulate a reset or reopened source.
+    private finishDriveLoad(): void {
+        // A reset or submission supersedes any pending folder response.
         this.driveRequest++;
-        clearMessages(this.sourceMessages);
         this.loadVideosBtn.disabled = false;
         this.loadVideosBtn.textContent = 'Load videos';
+    }
+
+    private clearDriveSelection(): void {
+        this.finishDriveLoad();
+        clearMessages(this.sourceMessages);
         this.videoListComponent.clear();
         this.selectedDriveVideos = [];
         this.updateSelection();
@@ -207,6 +211,9 @@ export class App {
 
     private async submitConversion(): Promise<void> {
         const isDrive = this.currentVideoSource === 'drive';
+        if (isDrive && this.loadVideosBtn.disabled) this.finishDriveLoad();
+        clearMessages(this.sourceMessages);
+        clearMessages(this.messageArea);
         this.switchSourceBtn.disabled = true;
         this.conversionFormComponent.setBusy(isDrive ? 'Starting…' : 'Uploading…');
         try {
@@ -225,15 +232,15 @@ export class App {
         clearMessages(this.messageArea);
         const folderId = configManager.extractFolderId(this.folderIdInput.value);
         if (!folderId) {
-            showMessage(this.sourceMessages, 'Please enter a valid Google Drive folder ID or URL.', 'error');
             this.folderIdInput.focus();
+            showMessage(this.sourceMessages, 'Please enter a valid Google Drive folder ID or URL.', 'error');
             return;
         }
 
         const request = ++this.driveRequest;
         this.loadVideosBtn.disabled = true;
         this.loadVideosBtn.textContent = 'Loading…';
-        showMessage(this.sourceMessages, 'Loading videos from Google Drive...', 'info', 0); // Don't auto-hide
+        clearMessages(this.sourceMessages);
 
         try {
             const videos: Video[] = await apiService.listVideos(folderId);
@@ -241,17 +248,13 @@ export class App {
             this.videoListComponent.displayVideos(videos);
             this.selectedDriveVideos = []; // Reset selection when loading new videos
             this.updateSelection();
-            clearMessages(this.sourceMessages);
         } catch (error: unknown) {
             if (request !== this.driveRequest) return;
             console.error('Error loading videos:', error);
             const errorMessage = error instanceof Error ? error.message : 'Unknown error';
             showMessage(this.sourceMessages, `Failed to load videos: ${errorMessage}`, 'error');
         } finally {
-            if (request === this.driveRequest) {
-                this.loadVideosBtn.disabled = false;
-                this.loadVideosBtn.textContent = 'Load videos';
-            }
+            if (request === this.driveRequest) this.finishDriveLoad();
         }
     }
 
@@ -260,20 +263,13 @@ export class App {
         if (this.currentVideoSource !== 'drive') return;
 
         if (this.selectedDriveVideos.length === 0) {
-            showMessage(this.messageArea, 'Please select at least one video from Google Drive first.', 'error');
+            showMessage(this.sourceMessages, 'Please select at least one video from Google Drive first.', 'error');
             return;
         }
 
         const options: ConversionOptions = this.conversionFormComponent.getConversionOptions();
 
         const videoCount = this.selectedDriveVideos.length;
-        showMessage(
-            this.messageArea,
-            `Starting conversion of ${videoCount} video${videoCount !== 1 ? 's' : ''} from Drive...`,
-            'info',
-            0 // Don't auto-hide this initial message
-        );
-
         const failures: string[] = [];
         const conversionPromises = this.selectedDriveVideos.map(async video => {
             const conversionData = {
@@ -299,7 +295,7 @@ export class App {
         const started = videoCount - failures.length;
         const summary = `Started ${started} Drive conversion${started === 1 ? '' : 's'}.`;
         if (failures.length) {
-            showMessage(this.messageArea, `${summary} ${failures.length} failed. ${failures[0]}`,
+            showMessage(this.sourceMessages, `${summary} ${failures.length} failed. ${failures[0]}`,
                 started ? 'warning' : 'error');
         } else {
             showMessage(this.messageArea, `${summary} Track progress below.`, 'success');
@@ -316,7 +312,7 @@ export class App {
         if (this.currentVideoSource !== 'upload') return;
 
         if (!this.uploadSource.file) {
-            showMessage(this.messageArea, 'Please select a file to upload first.', 'error');
+            showMessage(this.sourceMessages, 'Please select a file to upload first.', 'error');
             return;
         }
 
@@ -327,13 +323,6 @@ export class App {
         this.uploadProgressContainer.classList.remove('hidden');
         this.uploadProgressBar.style.width = '0%';
         this.uploadProgressPercent.textContent = '0%';
-
-        showMessage(
-            this.messageArea,
-            `Uploading and starting conversion for ${file.name}...`,
-            'info',
-            0 // Don't auto-hide
-        );
 
         try {
             // Pass progress callback function to update UI
@@ -358,7 +347,7 @@ export class App {
                 this.uploadSource.clear();
             } else {
                 showMessage(
-                    this.messageArea,
+                    this.sourceMessages,
                     `Upload/conversion failed for ${file.name}: ${response.error || 'Unknown error'}`,
                     'error'
                 );
@@ -366,7 +355,7 @@ export class App {
         } catch (error: unknown) {
             const errorMessage = error instanceof Error ? error.message : 'Unknown error';
             showMessage(
-                this.messageArea,
+                this.sourceMessages,
                 `Error starting upload/conversion for ${file.name}: ${errorMessage}`,
                 'error'
             );

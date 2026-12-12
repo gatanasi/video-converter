@@ -70,7 +70,7 @@
                 <div class="format-panels">
                     <div id="upload-source-section" class="source-panel">
                         <label id="upload-dropzone" class="dropzone">
-                            <input type="file" id="file-upload" class="sr-only" aria-describedby="source-messages">
+                            <input type="file" id="file-upload" class="sr-only" aria-describedby="source-message-text">
                             <svg width="38" height="38" viewBox="0 0 24 24" fill="none" stroke="currentColor"
                                 stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                                 <path d="M12 15V3m-5 5 5-5 5 5M4 14v5q0 2 2 2h12q2 0 2-2v-5"/>
@@ -106,17 +106,17 @@
                         <div class="field">
                             <label for="folder-id">Google Drive folder ID or URL</label>
                             <input type="text" id="folder-id" placeholder="Paste a folder link or ID"
-                                aria-describedby="folder-hint source-messages">
+                                aria-describedby="folder-hint source-message-text">
                         </div>
                         <div class="drive-actions">
-                            <button id="load-videos-btn" class="btn primary" type="button">Load videos</button>
+                            <button id="load-videos-btn" aria-live="polite" class="btn primary" type="button">Load videos</button>
                             <button id="reset-folder-id-btn" class="btn ghost" type="button"
                                 title="Clear the input and restore the server default">Reset</button>
                         </div>
                         <p class="note" id="folder-hint">Share the folder with anyone who has the link.</p>
                     </div>
 
-                    <div id="source-messages" class="messages hidden"></div>
+                    <div id="source-messages" class="messages hidden"><div id="source-message-text" data-message-text></div></div>
 
                     <div class="output-panel">
                         <span class="format-arrow" aria-hidden="true">
@@ -182,7 +182,7 @@
                             stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                             <path d="M4 8h16l-4-4M20 16H4l4 4"/>
                         </svg>
-                        <span>Convert to MOV</span>
+                        <span aria-live="polite">Convert to MOV</span>
                     </button>
                 </div>
                 <div id="upload-progress-container" class="progress-container hidden">
