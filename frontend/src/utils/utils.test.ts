@@ -34,16 +34,22 @@ describe('escapeHtml', () => {
 
 describe('showMessage / clearMessages', () => {
     let container: HTMLElement;
+    let origin: HTMLButtonElement;
+    let field: HTMLInputElement;
 
     beforeEach(() => {
         vi.useFakeTimers();
         container = document.createElement('div');
         container.classList.add('hidden');
-        document.body.appendChild(container);
+        origin = document.createElement('button');
+        field = document.createElement('input');
+        document.body.append(origin, field, container);
     });
 
     afterEach(() => {
         vi.useRealTimers();
+        origin.remove();
+        field.remove();
         container.remove();
     });
 
@@ -76,6 +82,39 @@ describe('showMessage / clearMessages', () => {
         container.querySelector<HTMLButtonElement>('button[aria-label="Dismiss message"]')!.click();
         expect(container.classList.contains('hidden')).toBe(true);
         expect(container.children).toHaveLength(0);
+    });
+
+    it.each(['dismiss', 'expiry', 'replacement', 'clear'])('restores focus on %s when dismiss is focused', action => {
+        origin.focus();
+        showMessage(container, 'Saved', 'success');
+        field.focus();
+        const dismiss = container.querySelector('button')!;
+        dismiss.focus();
+
+        if (action === 'dismiss') dismiss.click();
+        if (action === 'expiry') vi.advanceTimersByTime(5000);
+        if (action === 'replacement') showMessage(container, 'Next', 'error');
+        if (action === 'clear') clearMessages(container);
+
+        expect(document.activeElement).toBe(origin);
+    });
+
+    it('leaves focus alone when a message expires while editing elsewhere', () => {
+        origin.focus();
+        showMessage(container, 'Saved');
+        field.focus();
+        vi.advanceTimersByTime(5000);
+        expect(document.activeElement).toBe(field);
+    });
+
+    it('returns to the previous control if the original one is gone', () => {
+        origin.focus();
+        showMessage(container, 'Removed', 'success');
+        origin.remove();
+        field.focus();
+        container.querySelector('button')!.focus();
+        clearMessages(container);
+        expect(document.activeElement).toBe(field);
     });
 
     it('keeps error messages until cleared', () => {
