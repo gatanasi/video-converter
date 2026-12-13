@@ -7,7 +7,7 @@
     "test": "pnpm run typecheck && vitest run",
     "test:watch": "vitest",
     "typecheck": "tsc --noEmit",
-    "prebuild": "rm -rf dist && mkdir dist && cp public/index.html dist/index.html && cp public/favicon.ico dist/favicon.ico",
+    "prebuild": "rm -rf dist && mkdir dist && cp -R public/. dist/",
     "build:css": "tailwindcss -i src/styles/tailwind.css -o dist/bundle.css --minify",
     "build:js": "esbuild src/app.ts --bundle --outfile=dist/bundle.js --sourcemap --external:*.css",
     "build": "pnpm run prebuild && pnpm run build:css && pnpm run build:js",

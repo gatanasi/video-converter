@@ -24,7 +24,7 @@ describe('FileListComponent', () => {
         document.body.innerHTML = '';
         container = document.createElement('div');
         messageContainer = document.createElement('div');
-        messageContainer.classList.add('hidden');
+        messageContainer.classList.add('sr-only');
         document.body.append(container, messageContainer);
         component = new FileListComponent({ container, messageContainer });
         vi.mocked(apiService.listFiles).mockResolvedValue(FILES);

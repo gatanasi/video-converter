@@ -34,16 +34,22 @@ describe('escapeHtml', () => {
 
 describe('showMessage / clearMessages', () => {
     let container: HTMLElement;
+    let origin: HTMLButtonElement;
+    let field: HTMLInputElement;
 
     beforeEach(() => {
         vi.useFakeTimers();
         container = document.createElement('div');
-        container.classList.add('hidden');
-        document.body.appendChild(container);
+        container.classList.add('sr-only');
+        origin = document.createElement('button');
+        field = document.createElement('input');
+        document.body.append(origin, field, container);
     });
 
     afterEach(() => {
         vi.useRealTimers();
+        origin.remove();
+        field.remove();
         container.remove();
     });
 
@@ -53,14 +59,34 @@ describe('showMessage / clearMessages', () => {
         expect(message?.textContent).toBe('Hello');
         expect(message?.classList.contains('error')).toBe(true);
         expect(message?.getAttribute('role')).toBe('alert');
-        expect(container.classList.contains('hidden')).toBe(false);
+        expect(container.classList.contains('sr-only')).toBe(false);
+    });
+
+    it('fills mounted live regions without adding another role', () => {
+        container.innerHTML = '<div role="status"></div><div role="alert"></div>';
+        const [status, alert] = container.children;
+        showMessage(container, 'Broken', 'error');
+        expect(alert.textContent).toBe('Broken');
+        expect(container.querySelectorAll('[role]')).toHaveLength(2);
+        showMessage(container, 'Saved', 'success');
+        expect(status.textContent).toBe('Saved');
+        expect(alert.textContent).toBe('');
+        expect(container.querySelectorAll('[role]')).toHaveLength(2);
     });
 
     it('replaces any previous message', () => {
         showMessage(container, 'First', 'info', 0);
         showMessage(container, 'Second', 'warning');
         expect(container.querySelectorAll('.message')).toHaveLength(1);
-        expect(container.textContent).toBe('Second');
+        expect(container.querySelector('.message')?.textContent).toBe('Second');
+    });
+
+    it('keeps a pending notice until explicitly cleared when timeout is zero', () => {
+        const clear = showMessage(container, 'Uploading…', 'info', 0);
+        vi.advanceTimersByTime(60000);
+        expect(container.querySelector('.message')?.textContent).toBe('Uploading…');
+        clear();
+        expect(container.querySelector('.message')).toBeNull();
     });
 
     it('auto-hides info and success messages after the timeout', () => {
@@ -68,7 +94,56 @@ describe('showMessage / clearMessages', () => {
         expect(container.querySelector('.message')).not.toBeNull();
         vi.advanceTimersByTime(3000);
         expect(container.querySelector('.message')).toBeNull();
-        expect(container.classList.contains('hidden')).toBe(true);
+        expect(container.classList.contains('sr-only')).toBe(true);
+    });
+
+    it('keeps a replacement error when the previous success expires', () => {
+        showMessage(container, 'Started', 'success');
+        vi.advanceTimersByTime(2000);
+        showMessage(container, 'Abort failed', 'error');
+        vi.advanceTimersByTime(5000);
+        expect(container.querySelector('[role=alert]')?.textContent).toBe('Abort failed');
+    });
+
+    it('lets the user dismiss a persistent error', () => {
+        showMessage(container, 'Error', 'error');
+        container.querySelector<HTMLButtonElement>('button[aria-label="Dismiss message"]')!.click();
+        expect(container.classList.contains('sr-only')).toBe(true);
+        expect(container.children).toHaveLength(0);
+    });
+
+    it.each(['dismiss', 'expiry', 'replacement', 'clear'])('restores focus on %s when dismiss is focused', action => {
+        origin.focus();
+        showMessage(container, 'Saved', 'success');
+        field.focus();
+        const dismiss = container.querySelector('button')!;
+        dismiss.focus();
+
+        if (action === 'dismiss') dismiss.click();
+        if (action === 'expiry') vi.advanceTimersByTime(5000);
+        if (action === 'replacement') showMessage(container, 'Next', 'error');
+        if (action === 'clear') clearMessages(container);
+
+        expect(document.activeElement).toBe(origin);
+    });
+
+    it('leaves focus alone when a message expires while editing elsewhere', () => {
+        origin.focus();
+        showMessage(container, 'Saved');
+        container.querySelector('button')!.focus();
+        field.focus();
+        vi.advanceTimersByTime(5000);
+        expect(document.activeElement).toBe(field);
+    });
+
+    it('returns to the previous control if the original one is gone', () => {
+        origin.focus();
+        showMessage(container, 'Removed', 'success');
+        origin.remove();
+        field.focus();
+        container.querySelector('button')!.focus();
+        clearMessages(container);
+        expect(document.activeElement).toBe(field);
     });
 
     it('keeps error messages until cleared', () => {
@@ -77,7 +152,7 @@ describe('showMessage / clearMessages', () => {
         expect(container.querySelector('.message')).not.toBeNull();
         clearMessages(container);
         expect(container.children).toHaveLength(0);
-        expect(container.classList.contains('hidden')).toBe(true);
+        expect(container.classList.contains('sr-only')).toBe(true);
     });
 });
 
