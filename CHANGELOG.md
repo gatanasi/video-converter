@@ -1,5 +1,12 @@
 # Changelog
 
+## [3.1.1](https://github.com/gatanasi/video-converter/compare/v3.1.0...v3.1.1) (2026-12-14)
+
+
+### Miscellaneous Chores
+
+* **deps:** lock file maintenance ([#413](https://github.com/gatanasi/video-converter/issues/413)) ([ec34b37](https://github.com/gatanasi/video-converter/commit/ec34b37eb3694626161c9eb615cb0ea1b780be07))
+
 ## [3.1.0](https://github.com/gatanasi/video-converter/compare/v3.0.4...v3.1.0) (2026-12-13)
 
 
