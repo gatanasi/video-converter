@@ -478,13 +478,21 @@
     margin-top: 0.625rem;
   }
 
-  .multi-progress-item.complete .multi-progress-bar {
-    background: var(--success);
+  .multi-progress-item[data-state="done"] {
+    .multi-progress-bar { background: var(--success); }
+    .multi-progress-percent { color: var(--success); }
   }
 
-  .multi-progress-item.error .multi-progress-bar,
-  .multi-progress-item.aborted .multi-progress-bar {
-    background: var(--danger);
+  .multi-progress-item:is([data-state="failed"], [data-state="aborted"]) .multi-progress-bar-container {
+    display: none;
+  }
+
+  .multi-progress-item[data-state="failed"] .multi-progress-percent {
+    color: var(--danger);
+  }
+
+  .multi-progress-item[data-state="aborted"] .multi-progress-info {
+    opacity: 0.5;
   }
 
   @media (forced-colors: active) {
@@ -500,23 +508,14 @@
       forced-color-adjust: none;
       --accent: Highlight;
       --success: Highlight;
-      --danger: Highlight;
     }
   }
 
-  .multi-progress-error,
-  .multi-progress-status {
+  .multi-progress-error {
     margin-top: 0.5rem;
     font-size: 0.8125rem;
-  }
-
-  .multi-progress-error {
     overflow-wrap: anywhere;
     color: var(--danger);
-  }
-
-  .multi-progress-status.aborted {
-    color: var(--warning);
   }
 
   .multi-progress-download {

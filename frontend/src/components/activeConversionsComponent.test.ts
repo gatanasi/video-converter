@@ -22,8 +22,8 @@ type StreamCallbacks = {
 function runningStatus(overrides: Partial<ConversionStatus> = {}): ConversionStatus {
     return {
         id: 'conv-1',
+        state: 'running',
         progress: 40,
-        complete: false,
         format: 'mp4',
         quality: 'default',
         fileName: 'movie.avi',
@@ -94,13 +94,13 @@ describe('ActiveConversionsComponent (SSE mode)', () => {
     it('adds a download link on completion and removes the item after the delay', () => {
         callbacks.onStatus(runningStatus());
         callbacks.onStatus(runningStatus({
+            state: 'done',
             progress: 100,
-            complete: true,
             downloadUrl: '/download/movie.mp4',
         }));
 
         const item = container.querySelector<HTMLElement>('.multi-progress-item')!;
-        expect(item.classList.contains('complete')).toBe(true);
+        expect(item.dataset.state).toBe('done');
         expect(item.querySelector('.abort-button')).toBeNull();
         const link = item.querySelector<HTMLAnchorElement>('.multi-progress-download')!;
         expect(link.getAttribute('href')).toBe('/download/movie.mp4');
@@ -114,12 +114,12 @@ describe('ActiveConversionsComponent (SSE mode)', () => {
     it('shows the error and removes the item when a conversion fails', () => {
         callbacks.onStatus(runningStatus());
         callbacks.onStatus(runningStatus({
-            complete: true,
+            state: 'failed',
             error: 'ffmpeg exploded',
         }));
 
         const item = container.querySelector<HTMLElement>('.multi-progress-item')!;
-        expect(item.classList.contains('error')).toBe(true);
+        expect(item.dataset.state).toBe('failed');
         expect(item.querySelector('.multi-progress-error')?.textContent).toBe('ffmpeg exploded');
 
         vi.advanceTimersByTime(10000);
@@ -127,7 +127,7 @@ describe('ActiveConversionsComponent (SSE mode)', () => {
     });
 
     it('ignores completed statuses for conversions it never tracked', () => {
-        callbacks.onStatus(runningStatus({ complete: true, progress: 100 }));
+        callbacks.onStatus(runningStatus({ state: 'done', progress: 100 }));
         expect(container.querySelector('.multi-progress-item')).toBeNull();
         expect(container.classList.contains('hidden')).toBe(true);
     });
@@ -139,21 +139,82 @@ describe('ActiveConversionsComponent (SSE mode)', () => {
         expect(container.classList.contains('hidden')).toBe(true);
     });
 
-    it('aborts a conversion via the abort button', async () => {
+    it.each([
+        ['queued', 'Queued'],
+        ['downloading', 'Downloading…'],
+        ['finalizing', 'Finishing…'],
+    ] as const)('says that a conversion is %s and lets the user abort it', async (state, label) => {
         vi.mocked(apiService.abortConversion).mockResolvedValue({ success: true });
-        callbacks.onStatus(runningStatus());
+        callbacks.onStatus(runningStatus({ state, progress: 0 }));
 
+        expect(container.querySelector('.multi-progress-percent')?.textContent).toBe(label);
         container.querySelector<HTMLButtonElement>('.abort-button')!.click();
-        await vi.waitFor(() => {
-            expect(apiService.abortConversion).toHaveBeenCalledWith('conv-1');
+        expect(apiService.abortConversion).toHaveBeenCalledWith('conv-1');
+    });
+
+    it('shows the percentage again once the conversion runs', () => {
+        callbacks.onStatus(runningStatus({ state: 'queued', progress: 0 }));
+        callbacks.onStatus(runningStatus({ progress: 3 }));
+        expect(container.querySelector('.multi-progress-percent')?.textContent).toBe('3%');
+        expect(container.querySelectorAll('.multi-progress-item')).toHaveLength(1);
+    });
+
+    describe('aborting', () => {
+        const aborted = runningStatus({ state: 'aborted', progress: 0, error: 'Conversion aborted by user' });
+        let item: HTMLElement;
+        let button: HTMLButtonElement;
+
+        beforeEach(() => {
+            callbacks.onStatus(runningStatus());
+            item = container.querySelector('.multi-progress-item')!;
+            button = item.querySelector('.abort-button')!;
         });
 
-        const item = container.querySelector<HTMLElement>('.multi-progress-item')!;
-        expect(item.classList.contains('aborted')).toBe(true);
-        expect(item.querySelector('.multi-progress-status')?.textContent).toBe('Conversion aborted');
+        function expectAborted() {
+            expect(item.dataset.state).toBe('aborted');
+            expect(item.querySelector('.multi-progress-percent')?.textContent).toBe('Aborted');
+            expect(item.querySelector('.multi-progress-error')).toBeNull();
+            expect(item.querySelector('.abort-button')).toBeNull();
+            expect(onConversionComplete).not.toHaveBeenCalled();
+            vi.advanceTimersByTime(5000);
+            expect(item.isConnected).toBe(false);
+        }
 
-        vi.advanceTimersByTime(5000);
-        expect(container.querySelector('.multi-progress-item')).toBeNull();
+        it('shows no error when the event arrives before the answer', async () => {
+            let answer!: () => void;
+            vi.mocked(apiService.abortConversion)
+                .mockReturnValue(new Promise(resolve => { answer = () => resolve({ success: true }); }));
+            button.click();
+            callbacks.onStatus(aborted);
+            answer();
+            await vi.advanceTimersByTimeAsync(0);
+            expectAborted();
+        });
+
+        it('shows no error when the event arrives after the answer', async () => {
+            vi.mocked(apiService.abortConversion).mockResolvedValue({ success: true });
+            button.click();
+            await vi.advanceTimersByTimeAsync(0);
+            callbacks.onStatus(aborted);
+            expectAborted();
+        });
+
+        it('shows no error when somebody else aborts the conversion', () => {
+            callbacks.onStatus(aborted);
+            expectAborted();
+        });
+
+        it('asks the server only once and can be repeated if it fails', async () => {
+            vi.spyOn(console, 'error').mockImplementation(() => {});
+            vi.mocked(apiService.abortConversion).mockClear().mockRejectedValue(new Error('Server busy'));
+            button.click();
+            button.click();
+            expect(apiService.abortConversion).toHaveBeenCalledOnce();
+            await vi.advanceTimersByTimeAsync(0);
+            expect(messageContainer.textContent).toContain('Server busy');
+            expect(item.dataset.state).toBe('running');
+            expect(button.disabled).toBe(false);
+        });
     });
 
     it('unsubscribes from the stream on destroy', () => {
@@ -231,7 +292,7 @@ describe('ActiveConversionsComponent (polling fallback)', () => {
         vi.mocked(apiService.isActiveConversionStreamSupported).mockReturnValue(false);
         vi.mocked(apiService.listActiveConversions).mockResolvedValue([runningStatus({ progress: 90 })]);
         vi.mocked(apiService.getConversionStatus).mockResolvedValue(
-            runningStatus({ progress: 100, complete: true, downloadUrl: '/download/movie.mp4' })
+            runningStatus({ state: 'done', progress: 100, downloadUrl: '/download/movie.mp4' })
         );
 
         const component = new ActiveConversionsComponent({
@@ -246,7 +307,7 @@ describe('ActiveConversionsComponent (polling fallback)', () => {
         // The 2s per-item progress interval should observe completion and render the download link.
         await vi.advanceTimersByTimeAsync(2000);
         const item = container.querySelector<HTMLElement>('.multi-progress-item');
-        expect(item?.classList.contains('complete')).toBe(true);
+        expect(item?.dataset.state).toBe('done');
         expect(container.querySelector('.multi-progress-download')).not.toBeNull();
 
         // Completed items are removed from the DOM after the standard removal delay.

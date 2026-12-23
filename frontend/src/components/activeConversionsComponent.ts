@@ -1,16 +1,26 @@
-import { showMessage, createProgressItem, getErrorMessage } from '../utils/utils.js';
+import { showMessage, createProgressItem, getErrorMessage, setLiveText } from '../utils/utils.js';
 import apiService from '../api/apiService.js';
-import { ConversionStatus, ActiveConversionsContainer, ConversionQuality } from '../types';
+import { ConversionState, ConversionStatus, ActiveConversionsContainer, ConversionQuality } from '../types';
 
 const REMOVAL_DELAY = 10000; // Delay before removing completed/failed items (ms)
 const ABORT_REMOVAL_DELAY = 5000; // Shorter delay for aborted items
 
+/** What a row says about its conversion. A running conversion shows its percentage instead. */
+const STATE_LABELS: Record<Exclude<ConversionState, 'running'>, string> = {
+    queued: 'Queued',
+    downloading: 'Downloading…',
+    finalizing: 'Finishing…',
+    done: 'Done',
+    failed: 'Failed',
+    aborted: 'Aborted',
+};
+
+const isFinal = (state: ConversionState) => ['done', 'failed', 'aborted'].includes(state);
+
 interface TrackedConversion {
-    fileName: string;
-    format: string;
-    quality?: ConversionQuality;
     element: HTMLElement;
-    aborted?: boolean;
+    abortButton: HTMLButtonElement;
+    ended: boolean;
     timeoutId?: number;
 }
 
@@ -42,30 +52,10 @@ export class ActiveConversionsComponent {
             this.updateMode = 'sse';
         }
 
-        if (!this.activeConversions.has(conversionId)) {
-            if (status.complete) {
-                return;
-            }
-            const fileName = status.fileName || 'Unknown File';
-            this.addConversionItem(
-                conversionId,
-                fileName,
-                status.format,
-                status.progress,
-                status.quality
-            );
-        }
-
-        const conversion = this.activeConversions.get(conversionId);
-        if (!conversion) {
+        if (!this.activeConversions.has(conversionId) && isFinal(status.state)) {
             return;
         }
-
-        this.updateProgressBar(conversion.element, status.progress);
-
-        if (status.complete) {
-            this.handleCompletion(conversionId, status);
-        }
+        this.showStatus(status);
     };
 
     private handleStreamRemoval = (conversionId: string): void => {
@@ -163,23 +153,10 @@ export class ActiveConversionsComponent {
         try {
             const serverConversions: ConversionStatus[] = await apiService.listActiveConversions();
             const serverIds = new Set(serverConversions.map(conv => conv.id));
-            const clientIds = new Set(this.activeConversions.keys());
-
-            // Add new conversions not tracked by the client
-            serverConversions.forEach((conv: ConversionStatus) => {
-                if (!clientIds.has(conv.id)) {
-                    this.addConversionItem(
-                        conv.id,
-                        conv.fileName || 'Unknown File',
-                        conv.format,
-                        conv.progress,
-                        conv.quality
-                    );
-                }
-            });
+            serverConversions.forEach(status => this.showStatus(status));
 
             // Remove conversions from client that are no longer active on the server
-            clientIds.forEach(id => {
+            Array.from(this.activeConversions.keys()).forEach(id => {
                 if (!serverIds.has(id)) {
                     this.removeConversionItem(id);
                 }
@@ -202,20 +179,42 @@ export class ActiveConversionsComponent {
         }
     }
 
-    addConversionItem(
-        conversionId: string,
-        fileName: string,
-        format: string,
-        initialProgress: number = 0,
-        quality?: ConversionQuality
-    ): void {
+    /** Bring the row of a conversion up to date. The state from the server decides what it shows. */
+    private showStatus(status: ConversionStatus): void {
+        const conversion = this.activeConversions.get(status.id) ?? this.addConversionItem(status);
+        if (conversion.ended) return; // Its last status is already shown, and removal is scheduled
+
+        const { element } = conversion;
+        const percent = `${Math.max(0, Math.min(100, Math.round(status.progress)))}%`;
+        element.dataset.state = status.state;
+        element.querySelector<HTMLElement>('.multi-progress-bar')!.style.width = percent;
+        setLiveText(element.querySelector<HTMLElement>('.multi-progress-percent')!,
+            status.state === 'running' ? percent : STATE_LABELS[status.state]);
+
+        if (!isFinal(status.state)) return;
+        conversion.ended = true;
+        conversion.abortButton.remove();
+        if (status.state === 'done') {
+            this.addDownloadLink(element, status);
+            this.onConversionComplete?.(); // Notify app (e.g., refresh file list)
+        } else if (status.state === 'failed') {
+            const message = document.createElement('div');
+            message.className = 'multi-progress-error';
+            message.textContent = status.error || 'Unknown error';
+            element.appendChild(message);
+        }
+        this.removeConversionItem(status.id, status.state === 'aborted' ? ABORT_REMOVAL_DELAY : REMOVAL_DELAY);
+    }
+
+    private addConversionItem(status: ConversionStatus): TrackedConversion {
+        const fileName = status.fileName || 'Unknown File';
         // Remove file extension for display
         const lastDotIndex = fileName.lastIndexOf('.');
         const nameWithoutExtension = lastDotIndex === -1 ? fileName : fileName.substring(0, lastDotIndex);
 
-        const qualitySuffix = quality ? ` · ${this.formatQualityLabel(quality)}` : '';
-        const progressItem = createProgressItem(`${nameWithoutExtension} → ${format.toUpperCase()}${qualitySuffix}`);
-        progressItem.dataset.id = conversionId;
+        const qualitySuffix = status.quality ? ` · ${this.formatQualityLabel(status.quality)}` : '';
+        const element = createProgressItem(`${nameWithoutExtension} → ${status.format.toUpperCase()}${qualitySuffix}`);
+        element.dataset.id = status.id;
 
         const abortButton = document.createElement('button');
         abortButton.className = 'abort-button';
@@ -223,25 +222,24 @@ export class ActiveConversionsComponent {
         abortButton.innerHTML = '×';
         abortButton.title = 'Abort conversion';
         abortButton.setAttribute('aria-label', `Abort conversion of ${fileName}`);
-        abortButton.addEventListener('click', (e: MouseEvent) => {
-            e.stopPropagation();
-            this.abortConversion(conversionId);
-        });
-        progressItem.appendChild(abortButton);
+        abortButton.addEventListener('click', () => this.abortConversion(status.id));
+        element.appendChild(abortButton);
+        this.progressContainer.appendChild(element);
 
-        // Set initial progress
-        this.updateProgressBar(progressItem, initialProgress);
-
-        this.progressContainer.appendChild(progressItem);
-
-        this.activeConversions.set(conversionId, {
-            fileName,
-            format,
-            quality,
-            element: progressItem
-        });
-
+        const conversion: TrackedConversion = { element, abortButton, ended: false };
+        this.activeConversions.set(status.id, conversion);
         this.updateVisibility();
+        return conversion;
+    }
+
+    private addDownloadLink(element: HTMLElement, status: ConversionStatus): void {
+        if (!status.downloadUrl) return;
+        const link = document.createElement('a');
+        link.className = 'multi-progress-download';
+        link.href = status.downloadUrl;
+        link.textContent = 'Download';
+        link.setAttribute('download', status.fileName ?? '');
+        element.appendChild(link);
     }
 
     private formatQualityLabel(quality: ConversionQuality): string {
@@ -284,16 +282,6 @@ export class ActiveConversionsComponent {
         }
     }
 
-    updateProgressBar(element: HTMLElement, progress: number): void {
-        const progressBar = element.querySelector<HTMLElement>('.multi-progress-bar');
-        const percentText = element.querySelector<HTMLElement>('.multi-progress-percent');
-        if (progressBar && percentText) {
-            const percent = Math.max(0, Math.min(100, Math.round(progress)));
-            progressBar.style.width = `${percent}%`;
-            percentText.textContent = `${percent}%`;
-        }
-    }
-
     async updateAllProgressBars(): Promise<void> {
         if (this.activeConversions.size === 0) {
             // Should be handled by loadActiveConversions, but as a safeguard:
@@ -322,99 +310,21 @@ export class ActiveConversionsComponent {
         statuses.forEach(status => {
             if (!status) return; // Skip if fetching status failed
 
-            const conversionId = status.id;
-            const conversion = this.activeConversions.get(conversionId);
-            if (!conversion || !conversion.element) return; // Skip if conversion was removed
-
-            this.updateProgressBar(conversion.element, status.progress);
-
-            if (status.complete) {
-                this.handleCompletion(conversionId, status);
-            }
+            if (!this.activeConversions.has(status.id)) return; // Skip if conversion was removed
+            this.showStatus(status);
         });
     }
 
-    handleCompletion(conversionId: string, status: ConversionStatus): void {
-        const conversion = this.activeConversions.get(conversionId);
-        if (!conversion || !conversion.element) return;
-
-        // Already resolved: removal is already scheduled. Re-running this would call
-        // removeConversionItem again, which resets the pending timeout - in polling mode
-        // that means an item that stays "complete" across repeated 2s polls (e.g. the
-        // 5s list refresh hasn't dropped it from the active set yet) would have its
-        // removal deferred indefinitely instead of firing after REMOVAL_DELAY.
-        if (conversion.timeoutId !== undefined) return;
-
-        // Remove abort button on completion
-        const abortButton = conversion.element.querySelector<HTMLButtonElement>('.abort-button');
-        if (abortButton) abortButton.remove();
-
-        if (status.error && !conversion.aborted) {
-            // Handle error completion
-            conversion.element.classList.add('error');
-            const errorMsg = document.createElement('div');
-            errorMsg.className = 'multi-progress-error';
-            errorMsg.textContent = status.error;
-            // Append error message only if not already present
-            if (!conversion.element.querySelector('.multi-progress-error')) {
-                conversion.element.appendChild(errorMsg);
-            }
-            this.removeConversionItem(conversionId, REMOVAL_DELAY);
-        } else if (!status.error && !conversion.aborted) {
-            // Handle successful completion
-            conversion.element.classList.add('complete');
-            if (status.downloadUrl && !conversion.element.querySelector('.multi-progress-download')) {
-                const downloadLink = document.createElement('a');
-                downloadLink.className = 'multi-progress-download';
-                downloadLink.href = status.downloadUrl;
-                downloadLink.textContent = 'Download';
-                const baseName = conversion.fileName.substring(0, conversion.fileName.lastIndexOf('.')) || conversion.fileName;
-                downloadLink.setAttribute('download', status.fileName || `${baseName}.${conversion.format}`);
-                conversion.element.appendChild(downloadLink);
-            }
-
-            if (this.onConversionComplete) {
-                this.onConversionComplete(); // Notify app (e.g., refresh file list)
-            }
-            this.removeConversionItem(conversionId, REMOVAL_DELAY);
-        }
-    }
-
-    async abortConversion(conversionId: string): Promise<void> {
-        const conversion = this.activeConversions.get(conversionId);
-        if (!conversion || conversion.aborted) return; // Already aborted or gone
-
-        // Disable button immediately
-        const abortButton = conversion.element.querySelector<HTMLButtonElement>('.abort-button');
-        if (abortButton) abortButton.disabled = true;
-
+    /** Only asks the server. The row changes when the new state arrives. */
+    private async abortConversion(conversionId: string): Promise<void> {
+        const { abortButton } = this.activeConversions.get(conversionId)!;
+        abortButton.disabled = true;
         try {
             await apiService.abortConversion(conversionId);
-            conversion.aborted = true;
-            conversion.element.classList.add('aborted');
-
-            // Remove abort button and progress bar details, show status message
-            if (abortButton) abortButton.remove();
-            const info = conversion.element.querySelector<HTMLElement>('.multi-progress-info');
-            const barContainer = conversion.element.querySelector<HTMLElement>('.multi-progress-bar-container');
-            if (info) info.style.opacity = '0.5'; // Dim the info
-            if (barContainer) barContainer.remove();
-
-            const abortMsg = document.createElement('div');
-            abortMsg.className = 'multi-progress-status aborted';
-            abortMsg.textContent = 'Conversion aborted';
-            // Append message only if not already present
-            if (!conversion.element.querySelector('.multi-progress-status')) {
-                conversion.element.appendChild(abortMsg);
-            }
-
-            this.removeConversionItem(conversionId, ABORT_REMOVAL_DELAY);
-
         } catch (error: unknown) {
             console.error('Error aborting conversion:', error);
             showMessage(this.messageContainer, `Failed to abort conversion: ${getErrorMessage(error)}`, 'error');
-            // Re-enable button if abort failed
-            if (abortButton) abortButton.disabled = false;
+            abortButton.disabled = false;
         }
     }
 
