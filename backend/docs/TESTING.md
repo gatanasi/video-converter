@@ -28,12 +28,14 @@ This document describes the comprehensive test suite for the video converter bac
 
 - Returns the status of a running and of a finished conversion, including its `state`
 - Missing ID yields 404 via `Conversion not found`
+- Methods other than GET receive 405 responses. `routes_test.go` checks this for every route
 
 ### 3. File Management (`/api/files`, `/api/file/delete/{filename}`, `/download/{filename}`)
 
 - List handler sorts by modification time and returns empty results safely
 - Delete handler is idempotent, returning success whether or not the file exists
-- Download handler verifies path traversal protection and sets headers correctly
+- Download handler sets headers correctly and supports GET, HEAD and ranges
+- Both refuse names that are not a plain file name, directories and symbolic links
 
 ### 4. Active Conversions (`/api/conversions/active`)
 
@@ -43,14 +45,16 @@ This document describes the comprehensive test suite for the video converter bac
 
 ### 5. Upload Convert (`/api/convert/upload`)
 
-- Multipart uploads stream to disk, ensure queueing to converter, enforce max size
-- Missing file field or unsupported format produces validation errors
+- Uploads are written straight to the uploads directory. Nothing goes to the system's temporary directory
+- The options may come before or after the video
+- A missing file, an unsupported format, a file above the maximum size or an incomplete form is refused, and no file is left
 - With a full queue or during shutdown, responds 503 without reading the upload
 
 ### 6. Convert From Drive (`/api/convert/drive`)
 
 - Validates required fields and the file ID, and restricts target format to `mp4` or `mov`
 - Unknown quality names are logged, defaulting to safe presets
+- `convert_options_test.go` checks that uploads and Drive requests treat options and file names alike
 - Responds 202 before the file is downloaded. A worker downloads it, and the conversion status reports a failure
 - With a full queue or during shutdown, responds 503
 
@@ -67,6 +71,15 @@ This document describes the comprehensive test suite for the video converter bac
 - For this endpoint and `/api/convert/drive`: the API key never appears in a response or log line when Google Drive fails
 
 Tests point `Handler.Drive.BaseURL` at an `httptest` server (see `useFakeDrive`). They must never call Google.
+
+### 9. Frontend (`/`)
+
+- `/` serves `index.html`. Any other path that is not a file yields 404, and directories are not listed
+
+### 10. Error Messages
+
+- Clients get a short message without paths of the server or addresses. The cause is in the log (`error_messages_test.go`)
+- A failed conversion shows the last line that `ffmpeg` wrote, unless it names a file
 
 ## Test Patterns and Best Practices
 
