@@ -64,7 +64,7 @@ describe('error responses', () => {
             ['the status text for other JSON', 502, 'null', 'Bad Gateway', 'Bad Gateway'],
             ['the status code if there is nothing else', 502, '', '', 'HTTP error 502'],
         ])('show %s', async (_, status, body, statusText, message) => {
-            await expect(transports[transport](status, body, statusText)).rejects.toThrow(new Error(message));
+            await expect(transports[transport](status, body, statusText)).rejects.toHaveProperty('message', message);
         });
     });
 });
@@ -134,5 +134,89 @@ describe('uploads', () => {
         const upload = apiService.uploadAndConvert(clip, options);
         FakeRequest.last.end('error');
         await expect(upload).rejects.toThrow('Network error');
+    });
+});
+
+describe('getConversionStatus', () => {
+    it('returns null for a conversion that the server does not know', async () => {
+        vi.stubGlobal('fetch', async () => new Response('{"error":"Conversion not found or expired"}', { status: 404 }));
+        await expect(apiService.getConversionStatus('old')).resolves.toBeNull();
+    });
+
+    it('fails when the server cannot tell', async () => {
+        vi.stubGlobal('fetch', async () => new Response('', { status: 500 }));
+        await expect(apiService.getConversionStatus('a')).rejects.toThrow('HTTP error 500');
+    });
+});
+
+describe('the stream of active conversions', () => {
+    class FakeSource extends EventTarget {
+        static opened: FakeSource[] = [];
+        close = vi.fn();
+        onerror?: (event: Event) => void;
+
+        constructor(readonly url: string) {
+            super();
+            FakeSource.opened.push(this);
+        }
+
+        send(type: string, data: string) {
+            this.dispatchEvent(new MessageEvent(type, { data }));
+        }
+    }
+
+    const callbacks = { onConnected: vi.fn(), onStatus: vi.fn(), onRemoval: vi.fn(), onError: vi.fn() };
+    let disconnect: () => void;
+
+    beforeEach(async () => {
+        vi.useFakeTimers();
+        vi.spyOn(console, 'error').mockImplementation(() => {});
+        FakeSource.opened = [];
+        vi.stubGlobal('EventSource', FakeSource);
+        vi.resetModules(); // The service looks for EventSource when it is created
+        const { default: service } = await import('./apiService');
+        disconnect = service.connectActiveConversionsStream(callbacks);
+    });
+
+    afterEach(() => {
+        disconnect();
+        vi.useRealTimers();
+        vi.clearAllMocks();
+    });
+
+    it('passes on which conversions are active, and every change', () => {
+        const [source] = FakeSource.opened;
+        expect(source.url).toBe('/api/conversions/stream');
+        source.send('connection_established', '{"activeIds":["a","b"]}');
+        expect(callbacks.onConnected).toHaveBeenCalledWith(['a', 'b']);
+        source.send('status', '{"type":"status","conversionId":"a","status":{"id":"a","state":"running"}}');
+        expect(callbacks.onStatus).toHaveBeenCalledWith({ id: 'a', state: 'running' });
+        source.send('removed', '{"type":"removed","conversionId":"a"}');
+        expect(callbacks.onRemoval).toHaveBeenCalledWith('a');
+        expect(callbacks.onError).not.toHaveBeenCalled();
+    });
+
+    // After an event that cannot be read, only a new connection is sure to know the state of everything.
+    it.each([
+        ['breaks', (source: FakeSource) => source.onerror!(new Event('error'))],
+        ['sends something unreadable', (source: FakeSource) => source.send('status', '{"type":')],
+    ])('connects again after it %s', (_, fail) => {
+        const [first] = FakeSource.opened;
+        first.send('connection_established', '{"activeIds":["a"]}');
+        fail(first);
+        expect(callbacks.onError).toHaveBeenCalledOnce();
+        expect(first.close).toHaveBeenCalled();
+        vi.advanceTimersByTime(15000);
+        expect(FakeSource.opened).toHaveLength(2);
+        FakeSource.opened[1].send('connection_established', '{"activeIds":[]}');
+        expect(callbacks.onConnected).toHaveBeenLastCalledWith([]);
+    });
+
+    it('stays closed once nobody listens', () => {
+        const [source] = FakeSource.opened;
+        source.onerror!(new Event('error'));
+        disconnect();
+        vi.advanceTimersByTime(60000);
+        expect(FakeSource.opened).toHaveLength(1);
     });
 });
