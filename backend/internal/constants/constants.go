@@ -11,11 +11,17 @@ const (
 	// DefaultPort is the default server port
 	DefaultPort = "3000"
 
-	// HTTPReadTimeout is the maximum duration for reading the entire request
-	HTTPReadTimeout = 60 * time.Second
+	// HTTPReadHeaderTimeout is the maximum duration for reading the request headers
+	HTTPReadHeaderTimeout = 10 * time.Second
 
-	// HTTPWriteTimeout is the maximum duration before timing out writes of the response
-	HTTPWriteTimeout = 120 * time.Second
+	// HTTPRequestBodyTimeout is the maximum duration for reading a whole request body,
+	// except on the upload route
+	HTTPRequestBodyTimeout = 60 * time.Second
+
+	// HTTPStallTimeout is how long one read of an upload, or one write of any response, may
+	// wait for the client. The kernel buffers about 1 MB between two writes of a slow
+	// download, so a short limit would cut off slow clients that are still reading.
+	HTTPStallTimeout = 5 * time.Minute
 
 	// HTTPIdleTimeout is the maximum amount of time to wait for the next request
 	HTTPIdleTimeout = 180 * time.Second

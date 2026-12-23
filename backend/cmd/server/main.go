@@ -47,26 +47,7 @@ func main() {
 	mux := http.NewServeMux()
 	handler.SetupRoutes(mux)
 
-	// Wrap handler to disable write timeout for SSE stream endpoint
-	wrappedHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == api.RouteActiveConversionsStream {
-			// Disable write timeout for SSE stream
-			if conn, ok := w.(interface{ SetWriteDeadline(time.Time) error }); ok {
-				if err := conn.SetWriteDeadline(time.Time{}); err != nil {
-					log.Printf("Warning: Failed to set write deadline: %v", err)
-				}
-			}
-		}
-		middleware.CORS(mux).ServeHTTP(w, r)
-	})
-
-	server := &http.Server{
-		Addr:         ":" + conf.Port,
-		Handler:      wrappedHandler,
-		ReadTimeout:  constants.HTTPReadTimeout,
-		WriteTimeout: constants.HTTPWriteTimeout,
-		IdleTimeout:  constants.HTTPIdleTimeout,
-	}
+	server := newServer(conf, mux)
 
 	go setupFileCleanup(conf)
 
@@ -96,6 +77,17 @@ func main() {
 		log.Fatalf("Server shutdown failed: %v", err)
 	}
 	fmt.Println("Server gracefully stopped")
+}
+
+// newServer creates the HTTP server for handler. It sets no ReadTimeout or WriteTimeout,
+// because those cover a whole transfer; middleware.Deadlines limits stalled clients instead.
+func newServer(conf models.Config, handler http.Handler) *http.Server {
+	return &http.Server{
+		Addr:              ":" + conf.Port,
+		Handler:           middleware.Deadlines(api.RouteConvertUpload, middleware.CORS(handler)),
+		ReadHeaderTimeout: constants.HTTPReadHeaderTimeout,
+		IdleTimeout:       constants.HTTPIdleTimeout,
+	}
 }
 
 // setupFileCleanup schedules periodic cleanup of old files.

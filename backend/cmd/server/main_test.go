@@ -1,0 +1,269 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"io"
+	"mime/multipart"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/gatanasi/video-converter/internal/api"
+	"github.com/gatanasi/video-converter/internal/constants"
+	"github.com/gatanasi/video-converter/internal/conversion"
+	"github.com/gatanasi/video-converter/internal/models"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// The tests in this file run in synctest bubbles: the clock is fake, so they exercise the
+// real timeouts without waiting for them. That needs in-memory connections, because a
+// goroutine blocked on a socket stops the fake clock.
+
+// pipeListener is a net.Listener for in-memory connections.
+type pipeListener struct {
+	conns  chan net.Conn
+	closed chan struct{}
+	once   sync.Once
+}
+
+func (l *pipeListener) Accept() (net.Conn, error) {
+	select {
+	case conn := <-l.conns:
+		return conn, nil
+	case <-l.closed:
+		return nil, net.ErrClosed
+	}
+}
+
+func (l *pipeListener) Close() error {
+	l.once.Do(func() { close(l.closed) })
+	return nil
+}
+
+func (l *pipeListener) Addr() net.Addr { return &net.TCPAddr{} }
+
+func (l *pipeListener) dial() (net.Conn, error) {
+	client, server := net.Pipe()
+	select {
+	case l.conns <- server:
+		return client, nil
+	case <-l.closed:
+		return nil, net.ErrClosed
+	}
+}
+
+type testServer struct {
+	*http.Server
+	listener  *pipeListener
+	client    *http.Client
+	converter *conversion.VideoConverter
+	conf      models.Config
+}
+
+// startServer runs the real server in the current bubble. A nil handler means the real API.
+func startServer(t *testing.T, handler http.Handler) *testServer {
+	t.Helper()
+	dir := t.TempDir()
+	conf := models.Config{
+		MaxFileSize:  100 << 20,
+		UploadsDir:   filepath.Join(dir, "uploads"),
+		ConvertedDir: filepath.Join(dir, "converted"),
+		WorkerCount:  1,
+	}
+	require.NoError(t, os.Mkdir(conf.UploadsDir, 0o755))
+	require.NoError(t, os.Mkdir(conf.ConvertedDir, 0o755))
+
+	store := conversion.NewStore()
+	converter := conversion.NewVideoConverter(conf.WorkerCount, store)
+	if handler == nil {
+		mux := http.NewServeMux()
+		api.NewHandler(conf, converter, store).SetupRoutes(mux)
+		handler = mux
+	}
+
+	listener := &pipeListener{conns: make(chan net.Conn), closed: make(chan struct{})}
+	transport := &http.Transport{DialContext: func(context.Context, string, string) (net.Conn, error) {
+		return listener.dial()
+	}}
+	server := newServer(conf, handler)
+	served := make(chan struct{})
+	go func() {
+		defer close(served)
+		_ = server.Serve(listener)
+	}()
+	t.Cleanup(func() {
+		transport.CloseIdleConnections()
+		_ = server.Close()
+		<-served
+		time.Sleep(time.Second) // net/http lingers for 500ms after it cuts off a request body
+	})
+	return &testServer{server, listener, &http.Client{Transport: transport}, converter, conf}
+}
+
+// steadyReader returns up to chunk bytes at a time, with a pause before each read.
+type steadyReader struct {
+	io.Reader
+	chunk int
+	pause time.Duration
+}
+
+func (r steadyReader) Read(p []byte) (int, error) {
+	time.Sleep(r.pause)
+	return r.Reader.Read(p[:min(len(p), r.chunk)])
+}
+
+func uploadBody(t *testing.T, size int) (body *bytes.Buffer, contentType string) {
+	t.Helper()
+	body = &bytes.Buffer{}
+	form := multipart.NewWriter(body)
+	require.NoError(t, form.WriteField("targetFormat", "mp4"))
+	file, err := form.CreateFormFile("videoFile", "clip.mov")
+	require.NoError(t, err)
+	_, err = file.Write(make([]byte, size))
+	require.NoError(t, err)
+	require.NoError(t, form.Close())
+	return body, form.FormDataContentType()
+}
+
+func TestServer_SlowUploadIsNotCutOff(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		server := startServer(t, nil)
+		body, contentType := uploadBody(t, 1<<20)
+
+		start := time.Now()
+		res, err := server.client.Post("http://server"+api.RouteConvertUpload, contentType,
+			steadyReader{body, 32 << 10, 30 * time.Second})
+		require.NoError(t, err)
+		defer func() { _ = res.Body.Close() }()
+
+		assert.Equal(t, http.StatusAccepted, res.StatusCode)
+		assert.Greater(t, time.Since(start), 15*time.Minute, "the upload was not slow enough to prove anything")
+	})
+}
+
+func TestServer_SlowDownloadIsNotCutOff(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		server := startServer(t, nil)
+		const size = 1 << 20
+		require.NoError(t, os.WriteFile(filepath.Join(server.conf.ConvertedDir, "clip.mp4"), make([]byte, size), 0o600))
+
+		start := time.Now()
+		res, err := server.client.Get("http://server" + api.RouteDownload + "clip.mp4")
+		require.NoError(t, err)
+		defer func() { _ = res.Body.Close() }()
+		received, err := io.Copy(io.Discard, steadyReader{res.Body, 32 << 10, 30 * time.Second})
+
+		require.NoError(t, err)
+		assert.EqualValues(t, size, received)
+		assert.Greater(t, time.Since(start), 15*time.Minute, "the download was not slow enough to prove anything")
+	})
+}
+
+// /api/convert/drive and /api/videos/drive wait for Google before they answer.
+func TestServer_SlowHandlerCanStillAnswer(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		server := startServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.Copy(io.Discard, r.Body)
+			time.Sleep(constants.DriveAPIDownloadTimeout)
+			assert.NoError(t, r.Context().Err(), "the request was cancelled while the handler was working")
+			_, _ = io.WriteString(w, "done")
+		}))
+
+		res, err := server.client.Post("http://server"+api.RouteConvertFromDrive, "application/json", strings.NewReader("{}"))
+		require.NoError(t, err)
+		defer func() { _ = res.Body.Close() }()
+		answer, err := io.ReadAll(res.Body)
+
+		require.NoError(t, err)
+		assert.Equal(t, "done", string(answer))
+	})
+}
+
+// A client that stops moving bytes, or sends a small request very slowly, is disconnected.
+func TestServer_DisconnectsStalledClients(t *testing.T) {
+	const partialUpload = "POST " + api.RouteConvertUpload + " HTTP/1.1\r\nHost: server\r\n" +
+		"Content-Type: multipart/form-data; boundary=x\r\nContent-Length: 1000000\r\n\r\n--x\r\n"
+	const jsonHeader = "POST " + api.RouteConvertFromDrive + " HTTP/1.1\r\nHost: server\r\n" +
+		"Content-Type: application/json\r\nContent-Length: 1000\r\n\r\n"
+
+	tests := []struct {
+		name  string
+		send  string
+		drip  bool // keep sending one byte every 5 seconds
+		limit time.Duration
+	}{
+		{"Unfinished headers", "GET / HTTP/1.1\r\nHost: server\r\nX-Slow: ", true, constants.HTTPReadHeaderTimeout},
+		{"Dripped JSON body", jsonHeader, true, constants.HTTPRequestBodyTimeout},
+		{"Stalled upload", partialUpload, false, constants.HTTPStallTimeout},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				server := startServer(t, nil)
+				conn, err := server.listener.dial()
+				require.NoError(t, err)
+				defer func() { _ = conn.Close() }()
+
+				start := time.Now()
+				sent := make(chan struct{})
+				go func() {
+					defer close(sent)
+					_, err := io.WriteString(conn, tt.send)
+					for err == nil && tt.drip {
+						time.Sleep(5 * time.Second)
+						_, err = io.WriteString(conn, " ")
+					}
+				}()
+				_, _ = io.Copy(io.Discard, conn) // Returns when the server closes the connection
+
+				elapsed := time.Since(start)
+				<-sent
+
+				assert.InDelta(t, tt.limit.Seconds(), elapsed.Seconds(), 1)
+			})
+		})
+	}
+
+	t.Run("Stalled download", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			server := startServer(t, nil)
+			const size = 1 << 20
+			require.NoError(t, os.WriteFile(filepath.Join(server.conf.ConvertedDir, "clip.mp4"), make([]byte, size), 0o600))
+
+			res, err := server.client.Get("http://server" + api.RouteDownload + "clip.mp4")
+			require.NoError(t, err)
+			defer func() { _ = res.Body.Close() }()
+			time.Sleep(constants.HTTPStallTimeout + time.Second)
+
+			received, err := io.Copy(io.Discard, res.Body)
+			assert.Error(t, err)
+			assert.Less(t, received, int64(size))
+		})
+	})
+}
+
+func TestServer_EventStreamStaysOpen(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		server := startServer(t, nil)
+		res, err := server.client.Get("http://server" + api.RouteActiveConversionsStream)
+		require.NoError(t, err)
+		defer func() { _ = res.Body.Close() }()
+
+		start := time.Now()
+		lines := bufio.NewScanner(res.Body)
+		for time.Since(start) < time.Hour && lines.Scan() {
+		}
+		assert.NoError(t, lines.Err())
+		assert.GreaterOrEqual(t, time.Since(start), time.Hour, "the stream ended early")
+	})
+}
