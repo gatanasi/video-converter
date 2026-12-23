@@ -12,9 +12,10 @@ class FakeRequest extends EventTarget {
     status = 0;
     statusText = '';
     responseText = '';
+    timeout = 0;
     open = vi.fn();
     send = vi.fn();
-    abort = vi.fn(() => { this.dispatchEvent(new Event('abort')); });
+    abort = vi.fn(() => { this.end('abort'); });
 
     constructor() {
         super();
@@ -27,7 +28,12 @@ class FakeRequest extends EventTarget {
 
     answer(status: number, body: string, statusText = '') {
         Object.assign(this, { status, statusText, responseText: body });
-        this.dispatchEvent(new Event('load'));
+        this.end('load');
+    }
+
+    end(outcome: 'load' | 'error' | 'abort') {
+        this.dispatchEvent(new Event(outcome));
+        this.dispatchEvent(new Event('loadend'));
     }
 }
 
@@ -87,9 +93,46 @@ describe('uploads', () => {
         expect(onProgress).toHaveBeenCalledWith(33);
     });
 
+    describe('on a slow line', () => {
+        const minutes = (count: number) => vi.advanceTimersByTime(count * 60 * 1000);
+
+        beforeEach(() => {
+            vi.useFakeTimers();
+        });
+
+        afterEach(() => {
+            vi.useRealTimers();
+        });
+
+        it('may take as long as they need while data is moving', async () => {
+            const upload = apiService.uploadAndConvert(clip, options);
+            for (let sent = 1; sent <= 100; sent++) {
+                minutes(5);
+                FakeRequest.last.transfer(sent, 100);
+            }
+            minutes(5); // The server stores the video
+            expect(FakeRequest.last.timeout).toBe(0);
+            FakeRequest.last.answer(202, '{"success":true}');
+            await expect(upload).resolves.toEqual({ success: true });
+            minutes(60);
+            expect(FakeRequest.last.abort).not.toHaveBeenCalled();
+        });
+
+        // The server stops waiting for data after 5 minutes, but a lost connection may not tell the browser.
+        it.each([0, 50, 100])('end when nothing moves any more after %i%%', async sent => {
+            const upload = apiService.uploadAndConvert(clip, options);
+            const failure = expect(upload).rejects.toThrow('stalled');
+            if (sent) FakeRequest.last.transfer(sent, 100);
+            minutes(5);
+            expect(FakeRequest.last.abort).not.toHaveBeenCalled();
+            minutes(1);
+            await failure;
+        });
+    });
+
     it('fails when the connection breaks', async () => {
         const upload = apiService.uploadAndConvert(clip, options);
-        FakeRequest.last.dispatchEvent(new Event('error'));
+        FakeRequest.last.end('error');
         await expect(upload).rejects.toThrow('Network error');
     });
 });
