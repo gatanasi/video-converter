@@ -6,6 +6,12 @@ type ActiveConversionStreamCallbacks = {
     onError?: (error: Event | Error) => void;
 };
 
+/**
+ * How long an upload may stand still before the page gives up, in ms. There is no limit for the
+ * whole upload. The server stops waiting after 5 minutes, but a lost connection may hide that.
+ */
+const UPLOAD_STALL_LIMIT = 6 * 60 * 1000;
+
 /** Describe a failed request with the server's own message, if the response has one. */
 function responseError(status: number, statusText: string, body: string): Error {
     let message: string | undefined;
@@ -126,15 +132,20 @@ class ApiService {
             formData.append('reverseVideo', String(options.reverseVideo));
             formData.append('removeSound', String(options.removeSound));
             
-            // Set up upload progress event
-            if (onProgress) {
-                xhr.upload.addEventListener('progress', (event) => {
-                    if (event.lengthComputable) {
-                        const percent = Math.round((event.loaded / event.total) * 100);
-                        onProgress(percent);
-                    }
-                });
-            }
+            let stallTimer: number;
+            const restartStallTimer = () => {
+                window.clearTimeout(stallTimer);
+                stallTimer = window.setTimeout(() => xhr.abort(), UPLOAD_STALL_LIMIT);
+            };
+            restartStallTimer();
+            xhr.addEventListener('loadend', () => window.clearTimeout(stallTimer));
+
+            xhr.upload.addEventListener('progress', (event) => {
+                restartStallTimer();
+                if (event.lengthComputable) {
+                    onProgress?.(Math.round((event.loaded / event.total) * 100));
+                }
+            });
             
             // Handle response
             xhr.addEventListener('load', () => {
@@ -155,19 +166,13 @@ class ApiService {
                 reject(new Error('Network error occurred during upload'));
             });
             
-            // Handle timeout
-            xhr.addEventListener('timeout', () => {
-                reject(new Error('Upload request timed out'));
-            });
-            
-            // Handle abort
+            // Only the stall timer aborts an upload
             xhr.addEventListener('abort', () => {
-                reject(new Error('Upload was aborted by the client'));
+                reject(new Error('The upload stalled. Check your connection and try again.'));
             });
             
             // Open and send the request
             xhr.open('POST', '/api/convert/upload');
-            xhr.timeout = 900000; // 15 minutes timeout
             xhr.send(formData);
         });
     }
