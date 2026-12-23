@@ -6,6 +6,17 @@ type ActiveConversionStreamCallbacks = {
     onError?: (error: Event | Error) => void;
 };
 
+/** Describe a failed request with the server's own message, if the response has one. */
+function responseError(status: number, statusText: string, body: string): Error {
+    let message: string | undefined;
+    try {
+        message = JSON.parse(body)?.error;
+    } catch {
+        // Not from our server, for example the error page of a proxy
+    }
+    return new Error(message || statusText || `HTTP error ${status}`);
+}
+
 /**
  * API Service - Handles all communication with the backend API.
  */
@@ -37,16 +48,7 @@ class ApiService {
             const response = await fetch(endpoint, options);
 
             if (!response.ok) {
-                let errorData: { error?: string } = {};
-                try {
-                    // Try to parse JSON error response from backend
-                    errorData = await response.json();
-                } catch (e) {
-                    // If response is not JSON or parsing fails, use status text
-                    errorData = { error: response.statusText || `HTTP error ${response.status}` };
-                }
-                // Use the error message from backend if available, otherwise construct one
-                throw new Error(errorData.error || `HTTP error ${response.status}`);
+                throw responseError(response.status, response.statusText, await response.text());
             }
 
             // Handle cases where response might be empty (e.g., 204 No Content)
@@ -144,22 +146,7 @@ class ApiService {
                         reject(new Error(`Failed to parse server response: ${xhr.responseText}`));
                     }
                 } else {
-                    let errorMessage = `Upload failed with HTTP status ${xhr.status}`;
-                    try {
-                        const errorResponse = JSON.parse(xhr.responseText);
-                        if (errorResponse && errorResponse.error) {
-                            errorMessage = `Upload failed: ${errorResponse.error} (Status: ${xhr.status})`;
-                        } else if (xhr.statusText) {
-                            errorMessage = `Upload failed: ${xhr.statusText} (Status: ${xhr.status})`;
-                        }
-                    } catch (e) {
-                        // If response is not JSON or parsing fails, use status text or default
-                        if (xhr.statusText) {
-                            errorMessage = `Upload failed: ${xhr.statusText} (Status: ${xhr.status})`;
-                        }
-                        // Keep the default message if statusText is also unavailable
-                    }
-                    reject(new Error(errorMessage));
+                    reject(responseError(xhr.status, xhr.statusText, xhr.responseText));
                 }
             });
             
