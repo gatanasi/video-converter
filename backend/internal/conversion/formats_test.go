@@ -11,7 +11,7 @@ func TestFFmpegArgs_OnlyForTargetFormats(t *testing.T) {
 		_, known := MediaType(format)
 		assert.Equal(t, want, known, format)
 
-		_, err := ffmpegArgs(Job{TargetFormat: format}, mediaInfo{}, "out")
+		_, err := ffmpegArgs(Job{TargetFormat: format}, mediaInfo{}, 1, "out")
 		assert.Equal(t, want, err == nil, format)
 	}
 }

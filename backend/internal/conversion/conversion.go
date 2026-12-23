@@ -26,19 +26,28 @@ import (
 
 // VideoConverter runs the workers that process the jobs of a Store.
 type VideoConverter struct {
-	workersCount int
-	store        *Store
-	wg           sync.WaitGroup
-	killDelay    time.Duration // How long an interrupted process may take to exit
+	workersCount   int
+	encoderThreads int // For each worker
+	store          *Store
+	wg             sync.WaitGroup
+	killDelay      time.Duration // How long an interrupted process may take to exit
 }
 
 // NewVideoConverter creates a converter without starting its workers.
 func NewVideoConverter(workerCount int, store *Store) *VideoConverter {
 	return &VideoConverter{
 		workersCount: workerCount,
-		store:        store,
-		killDelay:    constants.ProcessKillDelay,
+		// Unlike NumCPU, GOMAXPROCS takes the CPU limit of a container into account
+		encoderThreads: encoderThreads(runtime.GOMAXPROCS(0), workerCount),
+		store:          store,
+		killDelay:      constants.ProcessKillDelay,
 	}
+}
+
+// encoderThreads divides the CPUs among the workers, so that all encoders together do not run
+// many more threads than there are CPUs.
+func encoderThreads(cpus, workers int) int {
+	return max(cpus/workers, 1)
 }
 
 // Start initializes and starts the conversion workers.
@@ -47,7 +56,7 @@ func (c *VideoConverter) Start() {
 	for i := 0; i < c.workersCount; i++ {
 		go c.worker(i + 1)
 	}
-	log.Printf("Started %d conversion workers", c.workersCount)
+	log.Printf("Started %d conversion workers with %d encoder threads each", c.workersCount, c.encoderThreads)
 }
 
 // Stop refuses new jobs, fails the current ones, and waits until their files are removed.
@@ -270,7 +279,7 @@ func (c *VideoConverter) fail(job Job, message string) {
 // runFFmpeg converts the input of a job to outputPath. If it returns false, the job has ended.
 func (c *VideoConverter) runFFmpeg(ctx context.Context, job Job, info mediaInfo, outputPath string) bool {
 	const cannotStart = "Failed to start FFmpeg"
-	args, err := ffmpegArgs(job, info, outputPath)
+	args, err := ffmpegArgs(job, info, c.encoderThreads, outputPath)
 	if err != nil {
 		log.Printf("ERROR [job %s]: %v", job.ID, err)
 		c.fail(job, cannotStart)
@@ -316,18 +325,21 @@ func failureMessage(lastLine string) string {
 }
 
 // ffmpegArgs returns the arguments that convert the input of a job to outputPath.
-func ffmpegArgs(job Job, info mediaInfo, outputPath string) ([]string, error) {
+func ffmpegArgs(job Job, info mediaInfo, encoderThreads int, outputPath string) ([]string, error) {
 	if _, ok := MediaType(job.TargetFormat); !ok {
 		return nil, fmt.Errorf("unsupported target format %q", job.TargetFormat)
 	}
 
-	// Determine optimal thread count (can be adjusted)
-	threadCount := max(runtime.NumCPU()-constants.ThreadCountReserve, constants.MinThreadCount)
+	x265Params := []string{
+		"log-level=error", // x265 ignores -v, and its summary would hide an error
+		// Without this, x265 starts a thread for every CPU. ffmpeg's -threads does not change that:
+		// it is the number of frames to encode at once, which x265 derives from its pool by itself.
+		fmt.Sprintf("pools=%d", encoderThreads),
+	}
 
 	args := []string{
 		"-n", "-nostdin", // Never overwrite a file or wait for an answer
 		"-i", job.InputPath,
-		"-threads", strconv.Itoa(threadCount),
 		"-progress", "pipe:1", // Send progress info to stdout
 		"-nostats",      // Suppress encoding stats on stderr
 		"-v", "warning", // Log level for FFmpeg messages on stderr
@@ -352,7 +364,7 @@ func ffmpegArgs(job Job, info mediaInfo, outputPath string) ([]string, error) {
 	return append(args, // The same for all target formats
 		"-tag:v", "hvc1",
 		"-c:v", "libx265",
-		"-x265-params", "log-level=error", // x265 ignores -v, and its summary would hide an error
+		"-x265-params", strings.Join(x265Params, ":"),
 		"-preset", job.Quality.Preset,
 		"-crf", strconv.Itoa(job.Quality.CRF),
 		"-movflags", "+faststart",

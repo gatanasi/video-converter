@@ -108,7 +108,7 @@ Create a `.env` file with these settings:
 |----------|---------|-------------|
 | `VERSION` | `latest` | Docker image version (e.g., `1.2.3`) |
 | `HOST_PORT` | `3000` | Port to expose on host machine |
-| `WORKER_COUNT` | CPU cores | Number of concurrent conversions |
+| `WORKER_COUNT` | `2` | Number of concurrent conversions. They share the CPU cores, so more of them mainly need more memory |
 | `MAX_FILE_SIZE_MB` | `2000` | Maximum file size in MB. The page refuses larger files before uploading them |
 | `DEFAULT_DRIVE_FOLDER_ID` | - | Pre-fill a default Google Drive folder |
 
@@ -118,7 +118,7 @@ Create a `.env` file with these settings:
 GOOGLE_DRIVE_API_KEY=AIzaSyD...your-key-here
 ALLOWED_ORIGINS=https://converter.example.com
 VERSION=latest
-WORKER_COUNT=4
+WORKER_COUNT=2
 ```
 
 ## 🔑 Getting a Google Drive API Key

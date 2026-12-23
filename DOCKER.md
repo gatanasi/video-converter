@@ -170,6 +170,8 @@ services:
           memory: 4G
 ```
 
+The conversions that run at the same time (`WORKER_COUNT`, 2 by default) share the CPU cores, or the `cpus` limit if there is one. With 8 cores, for example, each of 2 conversions encodes with 4 threads. A single conversion does not get more, also when nothing else runs. To give it all cores, set `WORKER_COUNT=1`.
+
 ### Reverse Proxy Setup
 Example nginx configuration:
 ```nginx
