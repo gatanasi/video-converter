@@ -22,10 +22,14 @@ export interface ConversionResponse {
     conversionId?: string;
 }
 
+/** The last three are final. See State in backend/internal/conversion/job.go. */
+export type ConversionState =
+    'queued' | 'downloading' | 'running' | 'finalizing' | 'done' | 'failed' | 'aborted';
+
 export interface ConversionStatus {
     id: string;
+    state: ConversionState;
     progress: number;
-    complete: boolean;
     error?: string;
     format: string;
     quality?: ConversionQuality;
