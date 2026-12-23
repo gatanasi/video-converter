@@ -25,12 +25,13 @@ var (
 // Store owns the state of all jobs, including the queue. Every change of a job is a method that
 // takes effect as a whole, and everybody else only gets copies or a job's ID.
 type Store struct {
-	mu      sync.Mutex // Guards everything below, including the jobs
-	jobs    map[string]*job
-	queue   []*job     // The jobs in StateQueued, oldest first
-	wake    *sync.Cond // Tells waiting workers that queue or stopped has changed
-	stopped bool
-	created int // Number of jobs so far
+	mu       sync.Mutex // Guards everything below, including the jobs
+	jobs     map[string]*job
+	queue    []*job     // The jobs in StateQueued, oldest first
+	wake     *sync.Cond // Tells waiting workers that queue or stopped has changed
+	stopped  bool
+	created  int // Number of jobs so far
+	reserved int // Number of held places
 
 	subscriptions map[*Subscription]struct{}
 }
@@ -56,20 +57,49 @@ func NewStore() *Store {
 func (s *Store) Enqueue(description Job) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.stopped {
+	if err := s.checkRoom(); err != nil {
+		return err
+	}
+	s.enqueue(description)
+	return nil
+}
+
+// Place is a place in the queue that is kept free for a job whose input is still arriving.
+type Place struct {
+	store *Store
+	held  bool // Guarded by store.mu
+}
+
+// Reserve makes sure that there is room for one more job before its input is transferred. The
+// caller has to Release the place when it is done, whether or not it used it.
+func (s *Store) Reserve() (*Place, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.checkRoom(); err != nil {
+		return nil, err
+	}
+	s.reserved++
+	return &Place{store: s, held: true}, nil
+}
+
+// Enqueue puts a job in the reserved place. It is like Store.Enqueue, but fails only if the
+// converter was stopped in the meantime.
+func (p *Place) Enqueue(description Job) error {
+	p.store.mu.Lock()
+	defer p.store.mu.Unlock()
+	if p.store.stopped {
 		return ErrStopped
 	}
-	if len(s.queue) >= constants.MaxQueuedJobs {
-		return ErrQueueFull
-	}
-
-	s.created++
-	j := &job{Job: description, number: s.created, state: StateQueued}
-	s.jobs[j.ID] = j
-	s.queue = append(s.queue, j)
-	s.wake.Signal()
-	s.publish(j)
+	p.release()
+	p.store.enqueue(description)
 	return nil
+}
+
+// Release gives the place back, unless a job has taken it.
+func (p *Place) Release() {
+	p.store.mu.Lock()
+	defer p.store.mu.Unlock()
+	p.release()
 }
 
 // Status returns the current status of a job, or false if there is no such job.
@@ -215,6 +245,32 @@ func (s *Store) stop(message string) (queued []Job) {
 }
 
 // The methods below need the caller to hold mu.
+
+func (s *Store) checkRoom() error {
+	if s.stopped {
+		return ErrStopped
+	}
+	if len(s.queue)+s.reserved >= constants.MaxQueuedJobs {
+		return ErrQueueFull
+	}
+	return nil
+}
+
+func (p *Place) release() {
+	if p.held {
+		p.held = false
+		p.store.reserved--
+	}
+}
+
+func (s *Store) enqueue(description Job) {
+	s.created++
+	j := &job{Job: description, number: s.created, state: StateQueued}
+	s.jobs[j.ID] = j
+	s.queue = append(s.queue, j)
+	s.wake.Signal()
+	s.publish(j)
+}
 
 // end moves a job to a terminal state. The state is set before the worker is interrupted, so
 // that the worker cannot mistake the interruption for a failure.
