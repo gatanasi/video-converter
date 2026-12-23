@@ -1,10 +1,14 @@
 package filestore
 
 import (
+	"errors"
+	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/gatanasi/video-converter/internal/constants"
@@ -105,6 +109,47 @@ func TestSanitizeFilename(t *testing.T) {
 			sanitized := SanitizeFilename(input)
 			assert.LessOrEqual(t, len(sanitized), constants.MaxFilenameLength)
 		})
+	})
+}
+
+func TestSave(t *testing.T) {
+	const content = "0123456789"
+
+	t.Run("up to the maximum size", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "video")
+		size, err := Save(path, strings.NewReader(content), int64(len(content)))
+		require.NoError(t, err)
+		assert.EqualValues(t, len(content), size)
+		saved, err := os.ReadFile(path)
+		require.NoError(t, err)
+		assert.Equal(t, content, string(saved))
+	})
+
+	t.Run("too large", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "video")
+		source := strings.NewReader(content + "more")
+		_, err := Save(path, source, int64(len(content)))
+		assert.ErrorIs(t, err, ErrTooLarge)
+		assert.NoFileExists(t, path)
+		assert.Equal(t, len("ore"), source.Len(), "it should stop as soon as it knows")
+	})
+
+	t.Run("source fails", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "video")
+		failure := errors.New("connection lost")
+		_, err := Save(path, io.MultiReader(strings.NewReader(content), iotest.ErrReader(failure)), 100)
+		assert.ErrorIs(t, err, failure)
+		assert.NoFileExists(t, path)
+	})
+
+	t.Run("name is taken", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "video")
+		require.NoError(t, os.WriteFile(path, []byte("another file"), 0o600))
+		_, err := Save(path, strings.NewReader(content), 100)
+		assert.ErrorIs(t, err, fs.ErrExist)
+		saved, err := os.ReadFile(path)
+		require.NoError(t, err)
+		assert.Equal(t, "another file", string(saved))
 	})
 }
 

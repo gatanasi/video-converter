@@ -4,6 +4,7 @@ package filestore
 import (
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log"
 	"os"
@@ -69,6 +70,30 @@ func SanitizeFilename(fileName string) string {
 
 func fallbackFilename() string {
 	return fmt.Sprintf("sanitized_fallback_%d", time.Now().UnixNano())
+}
+
+// ErrTooLarge is returned by Save if the content does not fit in the maximum size.
+var ErrTooLarge = errors.New("the file is too large")
+
+// Save writes everything that it reads from content to a new file, and returns its size. If it
+// fails, it leaves no file behind. An existing file is an error (fs.ErrExist) and stays as it is.
+func Save(path string, content io.Reader, maxSize int64) (int64, error) {
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o666)
+	if err != nil {
+		return 0, err
+	}
+	size, err := io.Copy(file, io.LimitReader(content, maxSize+1)) // One more byte shows that there is more
+	if err == nil && size > maxSize {
+		err = ErrTooLarge
+	}
+	if closeErr := file.Close(); err == nil { // Some filesystems report a full disk only here
+		err = closeErr
+	}
+	if err != nil {
+		Remove(path)
+		return 0, err
+	}
+	return size, nil
 }
 
 // Remove removes a file that may be gone already. A failure is only logged.

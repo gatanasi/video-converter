@@ -36,10 +36,11 @@ const (
 	// MaxJSONRequestSize is the maximum size for JSON request bodies
 	MaxJSONRequestSize = 1 * 1024 * 1024 // 1 MB
 
-	// MultipartMemoryLimit is the maximum memory used for multipart form parsing
-	MultipartMemoryLimit = 32 << 20 // 32 MB
+	// UploadOptionMaxLength is how much of an option in an upload form is read, in bytes. All
+	// valid values are shorter.
+	UploadOptionMaxLength = 100
 
-	// UploadSizeBuffer is extra buffer added to MaxFileSize for upload handling
+	// UploadSizeBuffer is how much larger than the video an upload form may be
 	UploadSizeBuffer = 1 * 1024 * 1024 // 1 MB
 )
 

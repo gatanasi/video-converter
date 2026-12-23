@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -248,7 +249,7 @@ func (h *Handler) ConvertFromDriveHandler(w http.ResponseWriter, r *http.Request
 	}, fileName, h.Store.Enqueue, "Conversion job queued successfully")
 }
 
-// UploadConvertHandler handles requests to upload a video file and convert it.
+// UploadConvertHandler saves an uploaded video and queues its conversion.
 func (h *Handler) UploadConvertHandler(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		h.sendErrorResponse(w, "Method not allowed", http.StatusMethodNotAllowed)
@@ -263,108 +264,100 @@ func (h *Handler) UploadConvertHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	defer place.Release()
 
-	// Set max upload size using MaxFileSize from config (ensure it's reasonable for uploads)
-	// Add a buffer for other form fields
-	maxUploadSize := h.Config.MaxFileSize + constants.UploadSizeBuffer
-	r.Body = http.MaxBytesReader(w, r.Body, maxUploadSize)
+	id := uuid.NewString()
+	r.Body = http.MaxBytesReader(w, r.Body, h.Config.MaxFileSize+constants.UploadSizeBuffer)
+	form, err := h.receiveUpload(r, id)
 
-	// Parse the multipart form data
-	// Use a reasonable limit for memory usage during parsing (e.g., 32MB)
-	if err := r.ParseMultipartForm(constants.MultipartMemoryLimit); err != nil {
-		if errors.Is(err, http.ErrMissingBoundary) {
-			h.sendErrorResponse(w, "Invalid request: Missing multipart boundary", http.StatusBadRequest)
-		} else if errors.Is(err, http.ErrNotMultipart) {
-			h.sendErrorResponse(w, "Invalid request: Not a multipart request", http.StatusBadRequest)
-		} else if strings.Contains(err.Error(), "request body too large") {
-			h.sendErrorResponse(w, fmt.Sprintf("Upload failed: File exceeds maximum allowed size (%d MB)", h.Config.MaxFileSize/(1024*1024)), http.StatusRequestEntityTooLarge)
-		} else {
-			errMsg := fmt.Sprintf("Failed to parse multipart form: %v", err)
-			log.Printf("WARN: %s", errMsg)
-			h.sendErrorResponse(w, errMsg, http.StatusBadRequest)
-		}
-		return
-	}
-	defer func() {
-		if err := r.MultipartForm.RemoveAll(); err != nil {
-			log.Printf("WARN: Error removing multipart temp files: %v", err)
-		}
-	}()
-
-	// Get the file from the form
-	file, handler, err := r.FormFile("videoFile")
-	if err != nil {
-		if errors.Is(err, http.ErrMissingFile) {
-			h.sendErrorResponse(w, "Missing 'videoFile' part in form data", http.StatusBadRequest)
-		} else {
-			errMsg := fmt.Sprintf("Failed to get file from form: %v", err)
-			log.Printf("WARN: %s", errMsg)
-			h.sendErrorResponse(w, errMsg, http.StatusBadRequest)
-		}
-		return
-	}
-	defer func() {
-		if closeErr := file.Close(); closeErr != nil {
-			log.Printf("WARN: Error closing uploaded file handle: %v", closeErr)
-		}
-	}()
-
-	if r.FormValue("targetFormat") == "" {
+	queued := false
+	switch {
+	case err != nil:
+		h.sendUploadError(w, err)
+	case form.videoPath == "":
+		h.sendErrorResponse(w, "Missing 'videoFile' part in form data", http.StatusBadRequest)
+	case form.options.Get("targetFormat") == "":
 		h.sendErrorResponse(w, "Missing required field: targetFormat", http.StatusBadRequest)
-		return
+	default:
+		queued = h.startConversion(w, conversion.Job{
+			ID:           id,
+			InputPath:    form.videoPath,
+			TargetFormat: form.options.Get("targetFormat"),
+			Quality:      conversion.ResolveQualitySetting(form.options.Get("quality")),
+			ReverseVideo: form.options.Get("reverseVideo") == "true",
+			RemoveSound:  form.options.Get("removeSound") == "true",
+		}, form.videoName, place.Enqueue, "Upload successful, conversion job queued")
 	}
+	if !queued && form.videoPath != "" {
+		filestore.Remove(form.videoPath)
+	}
+}
 
-	conversionID := uuid.NewString()
-	fileName := filestore.SanitizeFilename(handler.Filename)
-	uploadedFilePath := filepath.Join(h.Config.UploadsDir, conversion.InputFileName(conversionID, fileName))
+// uploadForm is what receiveUpload got from a client.
+type uploadForm struct {
+	videoPath string // The saved video; empty if there is none
+	videoName string // Its sanitized name
+	options   url.Values
+}
 
-	// --- Save the uploaded file ---
-	log.Printf("Saving uploaded file for job %s: %s -> %s", conversionID, handler.Filename, uploadedFilePath)
-	outFile, err := os.Create(uploadedFilePath)
+// receiveUpload reads an upload form and writes the video straight to the uploads directory. The
+// options may come before or after the video. If there is an error, the video may be saved already.
+func (h *Handler) receiveUpload(r *http.Request, conversionID string) (form uploadForm, err error) {
+	parts, err := r.MultipartReader()
 	if err != nil {
-		errMsg := fmt.Sprintf("Failed to create file for saving upload: %v", err)
-		log.Printf("ERROR [job %s]: %s", conversionID, errMsg)
-		h.sendErrorResponse(w, errMsg, http.StatusInternalServerError)
-		return
+		return form, err
 	}
-	defer func() {
-		if closeErr := outFile.Close(); closeErr != nil {
-			log.Printf("WARN [job %s]: Error closing saved upload file %s: %v", conversionID, uploadedFilePath, closeErr)
+	// Like http.Request.FormValue, accept options in the URL and use the first of several values
+	form.options = r.URL.Query()
+	for {
+		part, err := parts.NextPart()
+		if err == io.EOF { // Not errors.Is: a wrapped EOF means that the form is incomplete
+			return form, nil
 		}
-	}()
+		if err != nil {
+			return form, err
+		}
 
-	// Copy the file content, respecting MaxFileSize again just in case
-	limitedReader := &io.LimitedReader{R: file, N: h.Config.MaxFileSize + 1}
-	written, err := io.Copy(outFile, limitedReader)
-	if err != nil {
-		// Clean up partially written file
-		filestore.Remove(uploadedFilePath)
-
-		errMsg := fmt.Sprintf("Failed to save uploaded file: %v", err)
-		log.Printf("ERROR [job %s]: %s", conversionID, errMsg)
-		h.sendErrorResponse(w, errMsg, http.StatusInternalServerError)
-		return
+		switch name := part.FormName(); name {
+		case "videoFile":
+			if part.FileName() == "" || form.videoPath != "" {
+				continue
+			}
+			form.videoName = filestore.SanitizeFilename(part.FileName())
+			path := filepath.Join(h.Config.UploadsDir, conversion.InputFileName(conversionID, form.videoName))
+			size, err := filestore.Save(path, part, h.Config.MaxFileSize)
+			if err != nil {
+				return form, err
+			}
+			form.videoPath = path
+			log.Printf("Saved upload %q for job %s (%s)", part.FileName(), conversionID, utils.FormatBytesToMB(size))
+		case "targetFormat", "quality", "reverseVideo", "removeSound":
+			if form.options.Has(name) {
+				continue
+			}
+			value, err := io.ReadAll(io.LimitReader(part, constants.UploadOptionMaxLength))
+			if err != nil {
+				return form, err
+			}
+			form.options.Set(name, string(value))
+		}
 	}
+}
 
-	// Check if the limit was hit during copy
-	if limitedReader.N <= 0 {
-		// Clean up oversized file
-		filestore.Remove(uploadedFilePath)
-
+// sendUploadError tells the client why its upload could not be received.
+func (h *Handler) sendUploadError(w http.ResponseWriter, err error) {
+	log.Printf("WARN: Upload failed: %v", err)
+	var formTooLarge *http.MaxBytesError
+	var fileError *fs.PathError
+	switch {
+	case errors.Is(err, filestore.ErrTooLarge), errors.As(err, &formTooLarge):
 		h.sendErrorResponse(w, fmt.Sprintf("Upload failed: File exceeds maximum allowed size (%d MB)", h.Config.MaxFileSize/(1024*1024)), http.StatusRequestEntityTooLarge)
-		return
-	}
-	log.Printf("Successfully saved %s for job %s from upload %s", utils.FormatBytesToMB(written), conversionID, handler.Filename)
-
-	queued := h.startConversion(w, conversion.Job{
-		ID:           conversionID,
-		InputPath:    uploadedFilePath,
-		TargetFormat: r.FormValue("targetFormat"),
-		Quality:      conversion.ResolveQualitySetting(r.FormValue("quality")),
-		ReverseVideo: r.FormValue("reverseVideo") == "true",
-		RemoveSound:  r.FormValue("removeSound") == "true",
-	}, fileName, place.Enqueue, "Upload successful, conversion job queued")
-	if !queued {
-		filestore.Remove(uploadedFilePath)
+	case errors.As(err, &fileError): // Only operations on our own files fail like this
+		h.sendErrorResponse(w, "Failed to save uploaded file", http.StatusInternalServerError)
+	case errors.Is(err, http.ErrNotMultipart):
+		h.sendErrorResponse(w, "Invalid request: Not a multipart request", http.StatusBadRequest)
+	case errors.Is(err, http.ErrMissingBoundary):
+		h.sendErrorResponse(w, "Invalid request: Missing multipart boundary", http.StatusBadRequest)
+	default:
+		h.sendErrorResponse(w, "Failed to parse multipart form", http.StatusBadRequest)
 	}
 }
 
