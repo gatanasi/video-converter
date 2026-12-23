@@ -428,6 +428,14 @@ func (h *Handler) UploadConvertHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Refuse an upload that cannot be queued before it is transferred
+	place, err := h.Store.Reserve()
+	if err != nil {
+		h.sendQueueError(w, err)
+		return
+	}
+	defer place.Release()
+
 	// Set max upload size using MaxFileSize from config (ensure it's reasonable for uploads)
 	// Add a buffer for other form fields
 	maxUploadSize := h.Config.MaxFileSize + constants.UploadSizeBuffer
@@ -565,7 +573,7 @@ func (h *Handler) UploadConvertHandler(w http.ResponseWriter, r *http.Request) {
 		ReverseVideo: reverseVideo,
 		RemoveSound:  removeSound,
 	}
-	if err := h.Store.Enqueue(job); err != nil {
+	if err := place.Enqueue(job); err != nil {
 		// Attempt to remove the saved uploaded file
 		h.safeRemoveFile(h.Config.UploadsDir, uploadedFilePath, fmt.Sprintf("job %s", conversionID))
 		h.sendQueueError(w, err)

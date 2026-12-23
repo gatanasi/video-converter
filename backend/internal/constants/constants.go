@@ -63,8 +63,8 @@ const (
 
 // Video Conversion Configuration
 const (
-	// MaxQueuedJobs is how many jobs may wait for a worker. A user can select a whole Google
-	// Drive folder at once.
+	// MaxQueuedJobs is how many jobs may wait for a worker, including uploads that are still
+	// arriving. A user can select a whole Google Drive folder at once.
 	MaxQueuedJobs = 1000
 
 	// FFprobeTimeout is the timeout for ffprobe operations
