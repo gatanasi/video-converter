@@ -48,43 +48,17 @@ type DriveConversionRequest struct {
 	RemoveSound  bool   `json:"removeSound"`
 }
 
-// ConversionStatus tracks the state of a single conversion job.
-type ConversionStatus struct {
-	InputPath  string  // Path to the originally downloaded file
-	OutputPath string  // Path to the target converted file
-	Format     string  // Target format (e.g., "mp4")
-	Quality    string  // Selected quality label (e.g., "default")
-	Progress   float64 // Estimated progress (0-100)
-	Complete   bool    // True if finished (successfully or with error)
-	Error      string  // Error message if conversion failed
-}
-
 // ConversionStatusResponse represents the status information returned to clients.
 type ConversionStatusResponse struct {
 	ID          string  `json:"id"`
 	FileName    string  `json:"fileName,omitempty"`
+	State       string  `json:"state"` // See conversion.State
 	Progress    float64 `json:"progress"`
 	Complete    bool    `json:"complete"`
 	Error       string  `json:"error,omitempty"`
 	Format      string  `json:"format"`
 	Quality     string  `json:"quality,omitempty"`
 	DownloadURL string  `json:"downloadUrl,omitempty"`
-}
-
-// ConversionJob represents a job passed to a conversion worker.
-type ConversionJob struct {
-	ConversionID     string
-	FileID           string // Original Google Drive File ID (for reference)
-	FileName         string // Original filename (for reference)
-	TargetFormat     string
-	Quality          string
-	VideoPreset      string
-	VideoCRF         int
-	UploadedFilePath string            // Path to the file downloaded from Drive
-	OutputFilePath   string            // Path where the converted file should be saved
-	Status           *ConversionStatus // Pointer to the shared status object
-	ReverseVideo     bool
-	RemoveSound      bool
 }
 
 // GoogleDriveFile represents metadata for a file listed from Google Drive.
@@ -108,15 +82,6 @@ type FileInfo struct {
 	Size    int64     `json:"size"`
 	ModTime time.Time `json:"modTime"`
 	URL     string    `json:"url"` // Download URL for the file
-}
-
-// ActiveConversionInfo represents details of a currently running conversion.
-type ActiveConversionInfo struct {
-	ID       string  `json:"id"`
-	FileName string  `json:"fileName"` // Output filename
-	Format   string  `json:"format"`
-	Progress float64 `json:"progress"`
-	Quality  string  `json:"quality,omitempty"`
 }
 
 // --- End of Global State Management ---

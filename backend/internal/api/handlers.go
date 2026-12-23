@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,11 +11,9 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"sort"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/gatanasi/video-converter/internal/constants"
@@ -396,56 +395,23 @@ func (h *Handler) ConvertFromDriveHandler(w http.ResponseWriter, r *http.Request
 	}
 	// --- End Path Resolution ---
 
-	status := &models.ConversionStatus{
-		InputPath:  uploadedFilePath,
-		OutputPath: outputFilePath,
-		Format:     request.TargetFormat,
-		Quality:    qualitySetting.Name,
-		Progress:   0,
-		Complete:   false,
+	job := conversion.Job{
+		ID:           conversionID,
+		InputPath:    uploadedFilePath,
+		OutputPath:   outputFilePath,
+		TargetFormat: request.TargetFormat,
+		Quality:      qualitySetting,
+		ReverseVideo: request.ReverseVideo,
+		RemoveSound:  request.RemoveSound,
+		Download: func(ctx context.Context, path string) error {
+			return h.Drive.DownloadFile(ctx, request.FileID, path, h.Config.MaxFileSize)
+		},
 	}
-	h.Store.SetStatus(conversionID, status)
-
-	log.Printf("Starting download for job %s (File ID: %s) to %s", conversionID, request.FileID, uploadedFilePath)
-	if err := h.Drive.DownloadFile(h.Converter.Context(), request.FileID, uploadedFilePath, h.Config.MaxFileSize); err != nil {
-		errMsg := fmt.Sprintf("Failed to download file from Google Drive: %v", err)
-		log.Printf("ERROR [job %s]: %s", conversionID, errMsg)
-		genericErrMsg := "Failed to download file from Google Drive"
-		h.Store.UpdateStatusWithError(conversionID, genericErrMsg)
-
-		// Replace the vulnerable path removal with our safe version
-		h.safeRemoveFile(h.Config.UploadsDir, uploadedFilePath, fmt.Sprintf("job %s", conversionID))
-
-		h.sendErrorResponse(w, genericErrMsg, http.StatusInternalServerError)
-		return
-	}
-	log.Printf("Download complete for job %s", conversionID)
-
-	job := models.ConversionJob{
-		ConversionID:     conversionID,
-		FileID:           request.FileID,
-		FileName:         request.FileName,
-		TargetFormat:     request.TargetFormat,
-		Quality:          qualitySetting.Name,
-		VideoPreset:      qualitySetting.Preset,
-		VideoCRF:         qualitySetting.CRF,
-		UploadedFilePath: uploadedFilePath,
-		OutputFilePath:   outputFilePath,
-		Status:           status,
-		ReverseVideo:     request.ReverseVideo,
-		RemoveSound:      request.RemoveSound,
-	}
-
-	if err := h.Converter.QueueJob(job); err != nil {
-		log.Printf("ERROR [job %s]: Failed to queue job: %v", conversionID, err)
-		h.Store.DeleteStatus(conversionID)
-
-		// Replace with safe removal
-		h.safeRemoveFile(h.Config.UploadsDir, uploadedFilePath, fmt.Sprintf("job %s", conversionID))
-
+	if err := h.Store.Enqueue(job); err != nil {
 		h.sendQueueError(w, err)
 		return
 	}
+	log.Printf("Job %s queued (Drive file ID: %s)", conversionID, request.FileID)
 
 	response := models.ConversionResponse{
 		Success:      true,
@@ -590,41 +556,22 @@ func (h *Handler) UploadConvertHandler(w http.ResponseWriter, r *http.Request) {
 	log.Printf("Successfully saved %s for job %s from upload %s", utils.FormatBytesToMB(written), conversionID, originalFileName)
 
 	// --- Queue the conversion job ---
-	status := &models.ConversionStatus{
-		InputPath:  uploadedFilePath,
-		OutputPath: outputFilePath,
-		Format:     targetFormat,
-		Quality:    qualitySetting.Name,
-		Progress:   0,
-		Complete:   false,
+	job := conversion.Job{
+		ID:           conversionID,
+		InputPath:    uploadedFilePath,
+		OutputPath:   outputFilePath,
+		TargetFormat: targetFormat,
+		Quality:      qualitySetting,
+		ReverseVideo: reverseVideo,
+		RemoveSound:  removeSound,
 	}
-	h.Store.SetStatus(conversionID, status)
-
-	job := models.ConversionJob{
-		ConversionID:     conversionID,
-		FileID:           "",               // No Drive File ID for uploads
-		FileName:         originalFileName, // Store original uploaded name
-		TargetFormat:     targetFormat,
-		Quality:          qualitySetting.Name,
-		VideoPreset:      qualitySetting.Preset,
-		VideoCRF:         qualitySetting.CRF,
-		UploadedFilePath: uploadedFilePath,
-		OutputFilePath:   outputFilePath,
-		Status:           status,
-		ReverseVideo:     reverseVideo,
-		RemoveSound:      removeSound,
-	}
-
-	if err := h.Converter.QueueJob(job); err != nil {
-		log.Printf("ERROR [job %s]: Failed to queue upload job: %v", conversionID, err)
-		h.Store.DeleteStatus(conversionID)
+	if err := h.Store.Enqueue(job); err != nil {
 		// Attempt to remove the saved uploaded file
-		// Replace with safe file removal
 		h.safeRemoveFile(h.Config.UploadsDir, uploadedFilePath, fmt.Sprintf("job %s", conversionID))
-
 		h.sendQueueError(w, err)
 		return
 	}
+	log.Printf("Job %s queued (File: %s)", conversionID, filepath.Base(uploadedFilePath))
 
 	response := models.ConversionResponse{
 		Success:      true,
@@ -651,15 +598,13 @@ func (h *Handler) StatusHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	status, exists := h.Store.GetStatus(id)
+	status, exists := h.Store.Status(id)
 	if !exists {
 		h.sendErrorResponse(w, "Conversion not found or expired", http.StatusNotFound)
 		return
 	}
 
-	response := buildStatusResponse(id, status)
-
-	h.sendJSONResponse(w, response, http.StatusOK)
+	h.sendJSONResponse(w, statusResponse(status), http.StatusOK)
 }
 
 // DownloadHandler serves the converted file.
@@ -791,54 +736,15 @@ func (h *Handler) AbortConversionHandler(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	status, exists := h.Store.GetStatus(id)
-	if !exists {
+	err := h.Converter.Abort(id)
+	if errors.Is(err, conversion.ErrNotFound) {
 		h.sendErrorResponse(w, "Conversion not found", http.StatusNotFound)
 		return
 	}
-
-	if status.Complete {
+	if err != nil {
 		h.sendErrorResponse(w, "Conversion already complete or aborted", http.StatusConflict)
 		return
 	}
-
-	cmd, active := h.Store.GetActiveCmd(id)
-	if !active {
-		status, exists = h.Store.GetStatus(id)
-		if exists && status.Complete {
-			log.Printf("WARN [job %s]: Abort requested but conversion completed before processing", id)
-			h.sendErrorResponse(w, "Conversion completed before abort request processed", http.StatusConflict)
-		} else {
-			log.Printf("WARN [job %s]: Abort requested but active conversion process not found", id)
-			h.sendErrorResponse(w, "Active conversion process not found (may have already finished)", http.StatusNotFound)
-		}
-		return
-	}
-
-	log.Printf("INFO [job %s]: Attempting to abort conversion process", id)
-	var abortErr error
-	if runtime.GOOS == "windows" {
-		abortErr = cmd.Process.Kill()
-	} else {
-		abortErr = cmd.Process.Signal(syscall.SIGTERM)
-		if abortErr != nil && !errors.Is(abortErr, os.ErrProcessDone) {
-			log.Printf("WARN [job %s]: SIGTERM failed, trying SIGKILL: %v", id, abortErr)
-			abortErr = cmd.Process.Signal(syscall.SIGKILL)
-		} else if abortErr == nil {
-			log.Printf("INFO [job %s]: Sent SIGTERM to process", id)
-		}
-	}
-
-	if abortErr != nil && !errors.Is(abortErr, os.ErrProcessDone) {
-		errMsg := fmt.Sprintf("Failed to stop FFmpeg process: %v", abortErr)
-		log.Printf("ERROR [job %s]: %s", id, errMsg)
-		h.Store.UpdateStatusWithError(id, "Abort requested, but process termination failed: "+abortErr.Error())
-		h.sendErrorResponse(w, errMsg, http.StatusInternalServerError)
-		return
-	}
-
-	h.Store.UpdateStatusWithError(id, "Conversion aborted by user")
-	log.Printf("INFO [job %s]: Conversion abort request processed successfully", id)
 
 	response := models.ConversionResponse{
 		Success:      true,
@@ -848,16 +754,18 @@ func (h *Handler) AbortConversionHandler(w http.ResponseWriter, r *http.Request)
 	h.sendJSONResponse(w, response, http.StatusOK)
 }
 
-// ActiveConversionsHandler returns a list of currently active conversions.
+// ActiveConversionsHandler returns the conversions that have not ended, oldest first.
 func (h *Handler) ActiveConversionsHandler(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		h.sendErrorResponse(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
 
-	activeJobs := h.Store.GetActiveConversionsInfo()
-
-	h.sendJSONResponse(w, activeJobs, http.StatusOK)
+	active := []models.ConversionStatusResponse{} // Not nil, so that an empty list is sent as []
+	for _, status := range h.Store.Active() {
+		active = append(active, statusResponse(status))
+	}
+	h.sendJSONResponse(w, active, http.StatusOK)
 }
 
 // ActiveConversionsStreamHandler streams conversion updates to clients via Server-Sent Events (SSE).
@@ -889,20 +797,9 @@ func (h *Handler) ActiveConversionsStreamHandler(w http.ResponseWriter, r *http.
 
 	ctx := r.Context()
 
-	initialStatuses := h.Store.GetAllStatuses()
-	for id, status := range initialStatuses {
-		if status.Complete {
-			continue
-		}
-
-		response := buildStatusResponse(id, status)
-		event := conversion.StoreEvent{
-			Type:         "status",
-			ConversionID: id,
-			Status:       &response,
-		}
-		if err := writeSSEEvent(w, flusher, event.Type, event); err != nil {
-			log.Printf("WARN: Failed to send initial SSE status for %s: %v", id, err)
+	for _, status := range h.Store.Active() {
+		if err := writeStatusEvent(w, flusher, status); err != nil {
+			log.Printf("WARN: Failed to send initial SSE status for %s: %v", status.ID, err)
 			return
 		}
 	}
@@ -918,8 +815,8 @@ func (h *Handler) ActiveConversionsStreamHandler(w http.ResponseWriter, r *http.
 			if !ok {
 				return
 			}
-			if err := writeSSEEvent(w, flusher, event.Type, event); err != nil {
-				log.Printf("WARN: SSE send error for conversion %s: %v", event.ConversionID, err)
+			if err := writeStatusEvent(w, flusher, event.Status); err != nil {
+				log.Printf("WARN: SSE send error for conversion %s: %v", event.Status.ID, err)
 				return
 			}
 		case <-heartbeat.C:
@@ -958,21 +855,32 @@ func writeSSEHeartbeat(w http.ResponseWriter, flusher http.Flusher) error {
 	return nil
 }
 
-func buildStatusResponse(id string, status models.ConversionStatus) models.ConversionStatusResponse {
+// streamEvent is the data of a "status" event in the event stream.
+type streamEvent struct {
+	Type         string                          `json:"type"`
+	ConversionID string                          `json:"conversionId"`
+	Status       models.ConversionStatusResponse `json:"status"`
+}
+
+func writeStatusEvent(w http.ResponseWriter, flusher http.Flusher, status conversion.Status) error {
+	return writeSSEEvent(w, flusher, "status", streamEvent{"status", status.ID, statusResponse(status)})
+}
+
+// statusResponse is how the API describes a conversion, in every response and event.
+func statusResponse(status conversion.Status) models.ConversionStatusResponse {
 	response := models.ConversionStatusResponse{
-		ID:       id,
-		FileName: filepath.Base(status.OutputPath),
+		ID:       status.ID,
+		FileName: status.FileName,
+		State:    string(status.State),
 		Progress: status.Progress,
-		Complete: status.Complete,
+		Complete: status.State.Terminal(),
 		Error:    status.Error,
 		Format:   status.Format,
 		Quality:  status.Quality,
 	}
-
-	if status.Complete && status.Error == "" && status.OutputPath != "" {
-		response.DownloadURL = fmt.Sprintf("%s%s", RouteDownload, filepath.Base(status.OutputPath))
+	if status.State == conversion.StateDone {
+		response.DownloadURL = RouteDownload + status.FileName
 	}
-
 	return response
 }
 

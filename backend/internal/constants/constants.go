@@ -66,11 +66,15 @@ const (
 
 // Video Conversion Configuration
 const (
+	// MaxQueuedJobs is how many jobs may wait for a worker. A user can select a whole Google
+	// Drive folder at once.
+	MaxQueuedJobs = 1000
+
 	// FFprobeTimeout is the timeout for ffprobe operations
 	FFprobeTimeout = 15 * time.Second
 
-	// ProcessKillDelay is how long ffmpeg or exiftool may take to exit during shutdown
-	// before it is killed
+	// ProcessKillDelay is how long an interrupted ffmpeg or exiftool may take to exit before
+	// it is killed
 	ProcessKillDelay = 5 * time.Second
 
 	// FFmpegErrorTailSize is how many bytes of ffmpeg's error output are kept. The cause of a

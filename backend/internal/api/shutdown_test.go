@@ -34,37 +34,22 @@ func TestUploadConvertHandler_DuringShutdown(t *testing.T) {
 	assertNoUploads(t, env)
 }
 
-// A Drive download runs inside its request, so it would hold up the shutdown.
-func TestConvertFromDriveHandler_StopInterruptsDownload(t *testing.T) {
-	env := newHandlerTestEnv(t)
-	downloading := make(chan struct{})
-	env.useFakeDrive(t, func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte("the first part of a video"))
-		_ = http.NewResponseController(w).Flush()
-		close(downloading)
-		select {
-		case <-r.Context().Done():
-		case <-time.After(5 * time.Second):
-		}
-	})
-	res := httptest.NewRecorder()
-	finished := make(chan struct{})
-	go func() {
-		defer close(finished)
-		env.handler.ConvertFromDriveHandler(res, newConvertRequest(t, "file-id"))
-	}()
-	<-downloading
+func TestStop_InterruptsDriveDownload(t *testing.T) {
+	live := startLiveAPI(t)
+	id := live.startStuckDownload()
 
-	env.handler.Converter.Stop()
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		live.handler.Converter.Stop()
+	}()
 
 	select {
-	case <-finished:
+	case <-stopped:
 	case <-time.After(2 * time.Second):
 		t.Fatal("the download kept running after Stop")
 	}
-	assert.Equal(t, http.StatusInternalServerError, res.Code)
-	assertNoUploads(t, env)
-	for id, status := range env.store.GetAllStatuses() {
-		assert.True(t, status.Complete, "job %s never ended", id)
-	}
+	assertNoUploads(t, live.handlerTestEnv)
+	assert.Equal(t, "failed", live.status(id).State)
+	assert.Contains(t, live.status(id).Error, "shutting down")
 }

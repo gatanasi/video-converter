@@ -1,270 +1,293 @@
 package conversion
 
 import (
-	"os/exec"
+	"cmp"
+	"context"
+	"errors"
 	"path/filepath"
+	"slices"
 	"sync"
 
 	"github.com/gatanasi/video-converter/internal/constants"
-	"github.com/gatanasi/video-converter/internal/models"
 )
 
-// Store manages the state of active conversions and their statuses.
-// It is safe for concurrent use.
+var (
+	// ErrStopped is returned for new jobs once the converter is stopped.
+	ErrStopped = errors.New("the converter is stopped")
+	// ErrQueueFull is returned for new jobs while too many others are waiting.
+	ErrQueueFull = errors.New("the conversion queue is full")
+	// ErrNotFound is returned for a job that the store does not know.
+	ErrNotFound = errors.New("no such job")
+	// ErrEnded is returned for a job that is already in a terminal state.
+	ErrEnded = errors.New("the job has already ended")
+)
+
+// Store owns the state of all jobs, including the queue. Every change of a job is a method that
+// takes effect as a whole, and everybody else only gets copies or a job's ID.
 type Store struct {
-	activeCmds      map[string]*exec.Cmd
-	activeCmdsMutex sync.RWMutex
+	mu      sync.Mutex // Guards everything below, including the jobs
+	jobs    map[string]*job
+	queue   []*job     // The jobs in StateQueued, oldest first
+	wake    *sync.Cond // Tells waiting workers that queue or stopped has changed
+	stopped bool
+	created int // Number of jobs so far
 
-	statuses      map[string]*models.ConversionStatus
-	statusesMutex sync.RWMutex
-
-	subscribers      map[chan StoreEvent]struct{}
-	subscribersMutex sync.RWMutex
+	subscribers map[chan Event]struct{}
 }
 
-// StoreEvent represents a change in conversion status suitable for streaming to clients.
-type StoreEvent struct {
-	Type         string                           `json:"type"`
-	ConversionID string                           `json:"conversionId"`
-	Status       *models.ConversionStatusResponse `json:"status,omitempty"`
+type job struct {
+	Job
+	number   int // Position in the order of creation
+	state    State
+	progress float64
+	err      string
+	cancel   context.CancelFunc // Interrupts the worker that has the job; nil while it is queued
 }
 
-// NewStore creates a new conversion store.
+// Event tells a subscriber about a change of a job.
+type Event struct {
+	Status Status
+}
+
+// NewStore creates an empty store.
 func NewStore() *Store {
-	return &Store{
-		activeCmds:  make(map[string]*exec.Cmd),
-		statuses:    make(map[string]*models.ConversionStatus),
-		subscribers: make(map[chan StoreEvent]struct{}),
+	s := &Store{jobs: make(map[string]*job), subscribers: make(map[chan Event]struct{})}
+	s.wake = sync.NewCond(&s.mu)
+	return s
+}
+
+// Enqueue adds a job, which then belongs to the store and its workers. If it returns an error,
+// the input file still belongs to the caller.
+func (s *Store) Enqueue(description Job) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.stopped {
+		return ErrStopped
+	}
+	if len(s.queue) >= constants.MaxQueuedJobs {
+		return ErrQueueFull
+	}
+
+	s.created++
+	j := &job{Job: description, number: s.created, state: StateQueued}
+	s.jobs[j.ID] = j
+	s.queue = append(s.queue, j)
+	s.wake.Signal()
+	s.publish(j)
+	return nil
+}
+
+// Status returns the current status of a job, or false if there is no such job.
+func (s *Store) Status(id string) (Status, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	j, ok := s.jobs[id]
+	if !ok {
+		return Status{}, false
+	}
+	return j.status(), true
+}
+
+// Active returns the status of all jobs that have not ended, oldest first.
+func (s *Store) Active() []Status {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.active()
+}
+
+// next waits for a queued job and gives it to the calling worker, or returns false once the
+// store is stopped. ctx is cancelled when the worker should give up the job. Until the worker
+// has removed the input file, it is the only one that touches the job's files.
+func (s *Store) next() (ctx context.Context, description Job, ok bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for len(s.queue) == 0 && !s.stopped {
+		s.wake.Wait()
+	}
+	if s.stopped {
+		return nil, Job{}, false
+	}
+
+	j := s.queue[0]
+	s.queue = slices.Delete(s.queue, 0, 1)
+	ctx, j.cancel = context.WithCancel(context.Background())
+	j.state = StateRunning
+	if j.Download != nil {
+		j.state = StateDownloading
+	}
+	s.publish(j)
+	return ctx, j.Job, true
+}
+
+// advance moves a job from one state to the next. It returns false if the job is not in state
+// from any more because it was aborted or interrupted.
+func (s *Store) advance(id string, from, to State) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	j, ok := s.jobs[id]
+	if !ok || j.state != from {
+		return false
+	}
+	j.state = to
+	s.publish(j)
+	return true
+}
+
+// setProgress updates the progress of a running job. 100% is only for jobs that are done.
+func (s *Store) setProgress(id string, percentage float64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	percentage = min(max(percentage, 0), constants.ProgressMaxBeforeCompletion)
+	if j, ok := s.jobs[id]; ok && j.state == StateRunning && j.progress != percentage {
+		j.progress = percentage
+		s.publish(j)
 	}
 }
 
-// Subscribe registers a new listener for store events.
-func (s *Store) Subscribe() chan StoreEvent {
-	ch := make(chan StoreEvent, constants.SSESubscriberBufferSize)
-	s.subscribersMutex.Lock()
-	s.subscribers[ch] = struct{}{}
-	s.subscribersMutex.Unlock()
-
-	return ch
-}
-
-// Unsubscribe removes a listener and closes its channel.
-func (s *Store) Unsubscribe(ch chan StoreEvent) {
-	s.subscribersMutex.Lock()
-	if _, ok := s.subscribers[ch]; ok {
-		delete(s.subscribers, ch)
-		close(ch)
+// finish calls publish to make the video of a finalizing job available, and marks the job done.
+// Nobody can see or abort the job in between: either abort comes first and publish is not
+// called, or abort finds a job that is done. publish has to be quick, because it blocks the
+// store. If it fails, the job stays as it is.
+func (s *Store) finish(id string, publish func() error) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	j, ok := s.jobs[id]
+	if !ok || j.state != StateFinalizing {
+		return ErrEnded
 	}
-	s.subscribersMutex.Unlock()
+	if err := publish(); err != nil {
+		return err
+	}
+	j.progress = 100
+	s.end(j, StateDone, "")
+	return nil
 }
 
-func (s *Store) publish(event StoreEvent) {
-	s.subscribersMutex.RLock()
+// fail ends a job with an error message. It returns false if the job had already ended.
+func (s *Store) fail(id, message string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	j, ok := s.jobs[id]
+	if !ok || j.state.Terminal() {
+		return false
+	}
+	s.end(j, StateFailed, message)
+	return true
+}
+
+// abort ends a job on behalf of the user, whatever it is doing. wasQueued tells the caller that
+// no worker has the job, so that the caller has to remove its input.
+func (s *Store) abort(id string) (description Job, wasQueued bool, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	j, ok := s.jobs[id]
+	if !ok {
+		return Job{}, false, ErrNotFound
+	}
+	if j.state.Terminal() {
+		return Job{}, false, ErrEnded
+	}
+
+	wasQueued = j.state == StateQueued
+	if wasQueued {
+		s.queue = slices.DeleteFunc(s.queue, func(queued *job) bool { return queued == j })
+	}
+	s.end(j, StateAborted, "Conversion aborted by user")
+	return j.Job, wasQueued, nil
+}
+
+// stop refuses new jobs, releases the waiting workers and fails all jobs with message. Only jobs
+// that are finalizing may still be finished, because their videos are complete. It returns the
+// jobs that no worker has, so that the caller can remove their inputs.
+func (s *Store) stop(message string) (queued []Job) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.stopped = true
+	s.wake.Broadcast()
+
+	for _, j := range s.queue {
+		queued = append(queued, j.Job)
+	}
+	s.queue = nil
+	for _, j := range s.jobs {
+		if j.state == StateFinalizing {
+			j.cancel()
+		} else if !j.state.Terminal() {
+			s.end(j, StateFailed, message)
+		}
+	}
+	return queued
+}
+
+// The methods below need the caller to hold mu.
+
+// end moves a job to a terminal state. The state is set before the worker is interrupted, so
+// that the worker cannot mistake the interruption for a failure.
+func (s *Store) end(j *job, state State, message string) {
+	j.state = state
+	j.err = message
+	if state != StateDone {
+		j.progress = 0
+	}
+	if j.cancel != nil {
+		j.cancel()
+	}
+	s.publish(j)
+}
+
+func (s *Store) active() []Status {
+	var jobs []*job
+	for _, j := range s.jobs {
+		if !j.state.Terminal() {
+			jobs = append(jobs, j)
+		}
+	}
+	slices.SortFunc(jobs, func(a, b *job) int { return cmp.Compare(a.number, b.number) })
+
+	statuses := make([]Status, len(jobs))
+	for i, j := range jobs {
+		statuses[i] = j.status()
+	}
+	return statuses
+}
+
+func (j *job) status() Status {
+	return Status{
+		ID:       j.ID,
+		FileName: filepath.Base(j.OutputPath),
+		Format:   j.TargetFormat,
+		Quality:  j.Quality.Name,
+		State:    j.state,
+		Progress: j.progress,
+		Error:    j.err,
+	}
+}
+
+func (s *Store) publish(j *job) {
 	for ch := range s.subscribers {
 		select {
-		case ch <- event:
+		case ch <- Event{Status: j.status()}:
 		default:
 			// Drop event if subscriber is slow to avoid blocking the store.
 		}
 	}
-	s.subscribersMutex.RUnlock()
 }
 
-func (s *Store) publishStatus(id string) {
-	status, exists := s.GetStatus(id)
-	if !exists {
-		return
-	}
-
-	response := s.buildStatusResponse(id, status)
-	s.publish(StoreEvent{
-		Type:         "status",
-		ConversionID: id,
-		Status:       &response,
-	})
+// Subscribe registers a new listener for store events.
+func (s *Store) Subscribe() chan Event {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ch := make(chan Event, constants.SSESubscriberBufferSize)
+	s.subscribers[ch] = struct{}{}
+	return ch
 }
 
-func (s *Store) publishRemoval(id string) {
-	s.publish(StoreEvent{
-		Type:         "removed",
-		ConversionID: id,
-	})
-}
-
-// GetAllStatuses returns a copy of all tracked statuses.
-func (s *Store) GetAllStatuses() map[string]models.ConversionStatus {
-	s.statusesMutex.RLock()
-	defer s.statusesMutex.RUnlock()
-
-	snapshot := make(map[string]models.ConversionStatus, len(s.statuses))
-	for id, status := range s.statuses {
-		snapshot[id] = *status
-	}
-	return snapshot
-}
-
-func (s *Store) buildStatusResponse(id string, status models.ConversionStatus) models.ConversionStatusResponse {
-	response := models.ConversionStatusResponse{
-		ID:       id,
-		FileName: filepath.Base(status.OutputPath),
-		Progress: status.Progress,
-		Complete: status.Complete,
-		Error:    status.Error,
-		Format:   status.Format,
-		Quality:  status.Quality,
-	}
-
-	if status.Complete && status.Error == "" && status.OutputPath != "" {
-		response.DownloadURL = "/download/" + filepath.Base(status.OutputPath)
-	}
-
-	return response
-}
-
-// RegisterActiveCmd tracks a running FFmpeg command.
-func (s *Store) RegisterActiveCmd(id string, cmd *exec.Cmd) {
-	s.activeCmdsMutex.Lock()
-	defer s.activeCmdsMutex.Unlock()
-	s.activeCmds[id] = cmd
-}
-
-// UnregisterActiveCmd removes a command when it finishes or is aborted.
-func (s *Store) UnregisterActiveCmd(id string) {
-	s.activeCmdsMutex.Lock()
-	defer s.activeCmdsMutex.Unlock()
-	delete(s.activeCmds, id)
-}
-
-// GetActiveCmd retrieves the command for an active conversion ID.
-func (s *Store) GetActiveCmd(id string) (*exec.Cmd, bool) {
-	s.activeCmdsMutex.RLock()
-	defer s.activeCmdsMutex.RUnlock()
-	cmd, exists := s.activeCmds[id]
-	return cmd, exists
-}
-
-// GetActiveConversionsInfo returns details for all currently active conversions.
-func (s *Store) GetActiveConversionsInfo() []models.ActiveConversionInfo {
-	s.activeCmdsMutex.RLock()
-	s.statusesMutex.RLock() // Lock both for consistency
-	defer s.activeCmdsMutex.RUnlock()
-	defer s.statusesMutex.RUnlock()
-
-	activeJobs := make([]models.ActiveConversionInfo, 0, len(s.activeCmds))
-	for id := range s.activeCmds {
-		// Check if status exists and is not complete
-		if status, ok := s.statuses[id]; ok && !status.Complete {
-			activeJobs = append(activeJobs, models.ActiveConversionInfo{
-				ID:       id,
-				FileName: filepath.Base(status.OutputPath), // Use OutputPath from status
-				Format:   status.Format,
-				Progress: status.Progress,
-				Quality:  status.Quality,
-			})
-		}
-	}
-	return activeJobs
-}
-
-// SetStatus adds or updates the status for a conversion ID.
-func (s *Store) SetStatus(id string, status *models.ConversionStatus) {
-	s.statusesMutex.Lock()
-	s.statuses[id] = status
-	s.statusesMutex.Unlock()
-
-	s.publishStatus(id)
-}
-
-// GetStatus retrieves a copy of the status for a conversion ID.
-// Returns the status and true if found, otherwise zero value and false.
-func (s *Store) GetStatus(id string) (models.ConversionStatus, bool) {
-	s.statusesMutex.RLock()
-	defer s.statusesMutex.RUnlock()
-	status, exists := s.statuses[id]
-	if !exists {
-		return models.ConversionStatus{}, false
-	}
-	// Return a copy to prevent race conditions if caller modifies it
-	statusCopy := *status
-	return statusCopy, true
-}
-
-// DeleteStatus removes the status entry for a given ID.
-func (s *Store) DeleteStatus(id string) {
-	s.statusesMutex.Lock()
-	_, existed := s.statuses[id]
-	if existed {
-		delete(s.statuses, id)
-	}
-	s.statusesMutex.Unlock()
-
-	if existed {
-		s.publishRemoval(id)
-	}
-}
-
-// UpdateStatusWithError updates the status to indicate completion with an error.
-func (s *Store) UpdateStatusWithError(id, errorMsg string) {
-	s.statusesMutex.Lock()
-	updated := false
-	if status, exists := s.statuses[id]; exists {
-		// Only update if not already marked complete
-		if !status.Complete {
-			status.Error = errorMsg
-			status.Complete = true
-			status.Progress = 0 // Reset progress on error
-			updated = true
-		}
-	}
-	s.statusesMutex.Unlock()
-
-	if updated {
-		s.publishStatus(id)
-	}
-}
-
-// SetProgressPercentage updates the progress percentage for a conversion.
-// It caps the progress at 99.0% until explicitly marked as 100% on success.
-func (s *Store) SetProgressPercentage(id string, percentage float64) {
-	s.statusesMutex.Lock()
-	updated := false
-	if status, exists := s.statuses[id]; exists {
-		// Only update if not already completed or errored
-		if !status.Complete && status.Error == "" {
-			// Clamp percentage between 0 and 99
-			progress := percentage
-			if progress < 0 {
-				progress = 0
-			} else if progress > constants.ProgressMaxBeforeCompletion {
-				progress = constants.ProgressMaxBeforeCompletion
-			}
-			status.Progress = progress
-			updated = true
-		}
-	}
-	s.statusesMutex.Unlock()
-
-	if updated {
-		s.publishStatus(id)
-	}
-}
-
-// UpdateStatusOnSuccess marks the conversion as complete and successful.
-func (s *Store) UpdateStatusOnSuccess(id string) {
-	s.statusesMutex.Lock()
-	updated := false
-	if status, exists := s.statuses[id]; exists {
-		// Only update if not already marked complete (e.g., by an abort)
-		if !status.Complete {
-			status.Complete = true
-			status.Progress = 100.0
-			status.Error = "" // Ensure no previous error lingers
-			updated = true
-		}
-	}
-	s.statusesMutex.Unlock()
-
-	if updated {
-		s.publishStatus(id)
+// Unsubscribe removes a listener and closes its channel.
+func (s *Store) Unsubscribe(ch chan Event) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.subscribers[ch]; ok {
+		delete(s.subscribers, ch)
+		close(ch)
 	}
 }

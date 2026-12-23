@@ -189,6 +189,65 @@ func (a *liveAPI) requireStoredFiles(want ...string) {
 	}, waitLimit, time.Millisecond, "unexpected files on disk")
 }
 
+func (a *liveAPI) abort(id string) {
+	a.t.Helper()
+	res := a.request(http.MethodPost, RouteConversionAbort+id)
+	require.Equal(a.t, http.StatusOK, res.Code, res.Body.String())
+
+	status := a.status(id)
+	assert.True(a.t, status.Complete)
+	assert.Equal(a.t, "aborted", status.State)
+	assert.Equal(a.t, "Conversion aborted by user", status.Error)
+	assert.Empty(a.t, status.DownloadURL)
+	assert.Equal(a.t, http.StatusConflict, a.request(http.MethodPost, RouteConversionAbort+id).Code)
+}
+
+// An aborted job stops where it is, leaves no file, and lets the worker continue.
+func TestAbort_WorksInEveryState(t *testing.T) {
+	pipeline := []string{"ffprobe", "ffmpeg", "exiftool"}
+	tests := []struct {
+		name  string
+		state string
+		// begin brings a job into the state and returns its ID, and a function that lets the
+		// fakes run freely again.
+		begin    func(a *liveAPI) (id string, release func())
+		neverRan []string // Tools that must not be started for the job
+	}{
+		{"while downloading from Drive", "downloading", func(a *liveAPI) (string, func()) {
+			return a.startStuckDownload(), func() {}
+		}, pipeline},
+		{"while probing", "running", func(a *liveAPI) (string, func()) {
+			return holdJobIn(a, "ffprobe")
+		}, pipeline[1:]},
+		{"while converting", "running", func(a *liveAPI) (string, func()) {
+			return holdJobIn(a, "ffmpeg")
+		}, pipeline[2:]},
+		{"while copying metadata", "finalizing", func(a *liveAPI) (string, func()) {
+			return holdJobIn(a, "exiftool")
+		}, nil},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			live := startLiveAPI(t)
+			id, release := tt.begin(live)
+			require.Equal(t, tt.state, live.status(id).State)
+
+			live.abort(id)
+
+			live.requireStoredFiles()
+			assert.Empty(t, live.listedFiles())
+			release()
+			next := live.waitForSuccess(live.upload()) // On the only worker, so the aborted job is over
+			live.requireStoredFiles(next.FileName)
+			assert.Equal(t, "Conversion aborted by user", live.status(id).Error)
+			for _, tool := range tt.neverRan {
+				assert.False(t, live.tools.ranFor(tool, id), "%s ran for an aborted job", tool)
+			}
+		})
+	}
+}
+
 // holdJobIn uploads a video and waits until its job is inside a tool, which is held.
 func holdJobIn(a *liveAPI, tool string) (id string, release func()) {
 	a.t.Helper()
@@ -196,6 +255,40 @@ func holdJobIn(a *liveAPI, tool string) (id string, release func()) {
 	id = a.upload()
 	a.tools.waitUntilRunning(tool, id)
 	return id, func() { a.tools.release(tool) }
+}
+
+// startStuckDownload starts a job whose download from Drive stops halfway.
+func (a *liveAPI) startStuckDownload() (id string) {
+	a.t.Helper()
+	downloading := make(chan struct{})
+	a.useFakeDrive(a.t, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("the first part of a video"))
+		_ = http.NewResponseController(w).Flush()
+		close(downloading)
+		<-r.Context().Done()
+	})
+	id = a.start(newConvertRequest(a.t, "file-id"))
+	<-downloading
+	return id
+}
+
+func TestAbort_QueuedJobNeverRuns(t *testing.T) {
+	live := startLiveAPI(t)
+	running, release := holdJobIn(live, "ffmpeg")
+	queued := live.upload()
+	require.Equal(t, "queued", live.status(queued).State)
+
+	live.abort(queued)
+
+	for _, name := range live.storedFiles() {
+		assert.NotContains(t, name, queued, "the input is removed at once, not when a worker is free")
+	}
+	release()
+	first := live.waitForSuccess(running)
+	next := live.waitForSuccess(live.upload())
+	assert.ElementsMatch(t, []string{first.FileName, next.FileName}, live.listedFiles())
+	assert.False(t, live.tools.ranFor("ffprobe", queued))
+	assert.False(t, live.tools.ranFor("ffmpeg", queued))
 }
 
 func TestOutputAppearsOnlyWhenComplete(t *testing.T) {
@@ -258,6 +351,7 @@ func TestFailedJobLeavesNoFiles(t *testing.T) {
 
 			status := live.waitForEnd(live.upload())
 
+			assert.Equal(t, "failed", status.State)
 			assert.Contains(t, status.Error, tt.wantError)
 			require.Eventually(t, func() bool {
 				inputs, err := os.ReadDir(live.uploadsDir)
@@ -283,4 +377,30 @@ exit 1`)
 
 	assert.Contains(t, status.Error, "the actual reason")
 	assert.Less(t, len(status.Error), 10_000)
+}
+
+func TestConvertFromDrive_AnswersBeforeDownload(t *testing.T) {
+	live := startLiveAPI(t)
+	send := make(chan struct{})
+	live.useFakeDrive(t, func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-send:
+			_, _ = w.Write([]byte("video from Drive"))
+		case <-r.Context().Done():
+		}
+	})
+
+	// More at once than the old queue of two jobs per worker could take
+	ids := make([]string, 20)
+	for i := range ids {
+		ids[i] = live.start(newConvertRequest(t, fmt.Sprintf("file-%d", i)))
+	}
+
+	require.Eventually(t, func() bool { return live.status(ids[0]).State == "downloading" }, waitLimit, time.Millisecond)
+	assert.Equal(t, "queued", live.status(ids[1]).State)
+	close(send)
+	for _, id := range ids {
+		live.waitForSuccess(id)
+	}
+	assert.Len(t, live.listedFiles(), len(ids))
 }
