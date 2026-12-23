@@ -1,3 +1,4 @@
+import configManager from '../config/configManager.js';
 import { clearMessages, formatBytes, showMessage } from '../utils/utils.js';
 
 // Some video containers are registered outside video/*.
@@ -72,6 +73,15 @@ export class UploadSourceComponent {
         this.input.focus();
     }
 
+    /** Returns whether the server would refuse a file for its size, and tells the user if so. */
+    refuseTooLarge(file: File): boolean {
+        const limit = configManager.maxUploadSizeBytes;
+        if (limit === undefined || file.size <= limit) return false;
+        showMessage(this.messages,
+            `"${file.name}" is too large. The server accepts videos up to ${formatBytes(limit)}.`, 'error');
+        return true;
+    }
+
     private select(file: File, isDirectory = false): void {
         if (this.input.matches(':disabled')) return;
         const isStream = STREAM_ALIASES.includes(file.type)
@@ -80,6 +90,10 @@ export class UploadSourceComponent {
         if (isDirectory || !isVideo) {
             this.input.value = '';
             showMessage(this.messages, `"${file.name}" does not look like a video file.`, 'error');
+            return;
+        }
+        if (this.refuseTooLarge(file)) {
+            this.input.value = '';
             return;
         }
 

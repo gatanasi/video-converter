@@ -1,5 +1,21 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import configManager from './configManager';
+import apiService from '../api/apiService';
+
+describe('loadServerConfig', () => {
+    it('remembers how large an upload may be', async () => {
+        const config = { defaultDriveFolderId: 'folder', maxUploadSizeBytes: 1000 };
+        vi.spyOn(apiService, 'getServerConfig')
+            .mockResolvedValueOnce(config)
+            .mockRejectedValueOnce(new Error('Offline'));
+
+        expect(configManager.maxUploadSizeBytes).toBeUndefined();
+        await expect(configManager.loadServerConfig()).resolves.toEqual(config);
+        expect(configManager.maxUploadSizeBytes).toBe(1000);
+        await expect(configManager.loadServerConfig()).rejects.toThrow('Offline');
+        expect(configManager.maxUploadSizeBytes).toBe(1000);
+    });
+});
 
 describe('extractFolderId', () => {
     it('extracts the ID from a Drive folder URL', () => {

@@ -48,6 +48,7 @@ export interface VideoListContainer extends Container {
 
 export interface ServerConfig {
     defaultDriveFolderId: string;
+    maxUploadSizeBytes: number;
 }
 
 export interface FileInfo {
