@@ -49,8 +49,19 @@ func TestClientEscapesIDs(t *testing.T) {
 	require.NoError(t, client.DownloadFile(t.Context(), "../about?fields=*&x=", filepath.Join(t.TempDir(), "video.mp4"), 1024))
 
 	require.Len(t, *requests, 2)
-	assert.Equal(t, `'x\' or \'\\' in parents and mimeType contains 'video'`, (*requests)[0].URL.Query().Get("q"))
+	assert.Contains(t, (*requests)[0].URL.Query().Get("q"), `'x\' or \'\\' in parents and `)
 	assert.Equal(t, "/files/..%2Fabout%3Ffields=%2A&x=?alt=media", (*requests)[1].RequestURI)
+}
+
+// Drive also lists the files in the trash unless the query excludes them.
+func TestListVideos_Query(t *testing.T) {
+	client, requests := newTestClient(t, `{"files":[]}`)
+
+	_, err := client.ListVideos("folder-id")
+	require.NoError(t, err)
+
+	require.Len(t, *requests, 1)
+	assert.Equal(t, "'folder-id' in parents and mimeType contains 'video' and trashed = false", (*requests)[0].URL.Query().Get("q"))
 }
 
 func TestErrorWithoutAPIKeyIsNotRewritten(t *testing.T) {

@@ -84,8 +84,8 @@ func (c *Client) DownloadFile(ctx context.Context, fileID, destinationPath strin
 // ListVideos lists video files within a specific Google Drive folder.
 func (c *Client) ListVideos(folderID string) ([]*models.GoogleDriveFile, error) {
 	queryParams := url.Values{}
-	// Query for video mime types within the specified parent folder
-	queryParams.Set("q", fmt.Sprintf("'%s' in parents and mimeType contains 'video'", queryEscaper.Replace(folderID)))
+	// Query for video mime types within the specified parent folder. Drive lists trashed files by default.
+	queryParams.Set("q", fmt.Sprintf("'%s' in parents and mimeType contains 'video' and trashed = false", queryEscaper.Replace(folderID)))
 	// Request specific fields to minimize response size
 	queryParams.Set("fields", "nextPageToken,files(id,name,mimeType,modifiedTime,size)")
 	queryParams.Set("orderBy", "name")  // Order results by name
