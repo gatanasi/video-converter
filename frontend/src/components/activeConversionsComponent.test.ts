@@ -112,7 +112,7 @@ describe('ActiveConversionsComponent (SSE mode)', () => {
         expect(container.classList.contains('hidden')).toBe(true);
     });
 
-    it('shows the error and removes the item when a conversion fails', () => {
+    it('shows why a conversion failed until the user dismisses it', () => {
         callbacks.onStatus(runningStatus());
         callbacks.onStatus(runningStatus({
             state: 'failed',
@@ -123,8 +123,27 @@ describe('ActiveConversionsComponent (SSE mode)', () => {
         expect(item.dataset.state).toBe('failed');
         expect(item.querySelector('.multi-progress-error')?.textContent).toBe('ffmpeg exploded');
 
-        vi.advanceTimersByTime(10000);
+        vi.advanceTimersByTime(3600000);
+        callbacks.onRemoval('conv-1'); // The server forgets it after an hour
+        expect(item.querySelector('.multi-progress-error')?.textContent).toBe('ffmpeg exploded');
+
+        const dismiss = item.querySelector('button')!;
+        expect(dismiss.getAttribute('aria-label')).toBe('Dismiss movie.avi');
+        vi.mocked(apiService.abortConversion).mockClear();
+        dismiss.click();
+        expect(apiService.abortConversion).not.toHaveBeenCalled();
         expect(container.classList.contains('hidden')).toBe(true);
+    });
+
+    it('can dismiss a conversion that failed while the user tried to abort it', async () => {
+        vi.spyOn(console, 'error').mockImplementation(() => {});
+        vi.mocked(apiService.abortConversion).mockReturnValue(new Promise(() => {}));
+        callbacks.onStatus(runningStatus());
+        const button = container.querySelector<HTMLButtonElement>('.abort-button')!;
+        button.click();
+        callbacks.onStatus(runningStatus({ state: 'failed', error: 'ffmpeg exploded' }));
+        button.click();
+        expect(container.querySelector('.multi-progress-item')).toBeNull();
     });
 
     // The stream merges events that a client has not read yet, so the first one may be the last.
@@ -193,7 +212,7 @@ describe('ActiveConversionsComponent (SSE mode)', () => {
             callbacks.onConnected([]);
             await vi.advanceTimersByTimeAsync(0);
             expect(item('conv-1')?.textContent).toContain('Library');
-            expect(item('conv-1')?.querySelector('.abort-button')).toBeNull();
+            expect(item('conv-1')?.querySelector('button')?.title).toBe('Dismiss');
             expect(onConversionComplete).toHaveBeenCalledOnce();
         });
 
