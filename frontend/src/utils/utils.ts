@@ -20,6 +20,18 @@ export function formatBytes(bytes: number, decimals: number = 2): string {
     return `${parseFloat((bytes / Math.pow(k, i)).toFixed(dm))} ${sizes[i]}`;
 }
 
+/** Format an ISO 8601 time as a local date and time. */
+export function formatDate(isoTime: string | undefined): string {
+    const date = new Date(isoTime ?? '');
+    if (isNaN(date.getTime())) return 'N/A';
+    return `${date.toLocaleDateString()} ${date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
+}
+
+/** Get the text to show for something that was thrown. */
+export function getErrorMessage(error: unknown): string {
+    return error instanceof Error ? error.message : 'Unknown error';
+}
+
 /** Replacing even identical text nodes can trigger another live announcement. */
 export function setLiveText(element: HTMLElement, text: string): void {
     if (element.textContent !== text) element.textContent = text;

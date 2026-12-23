@@ -1,4 +1,4 @@
-import { showMessage, createProgressItem } from '../utils/utils.js';
+import { showMessage, createProgressItem, getErrorMessage } from '../utils/utils.js';
 import apiService from '../api/apiService.js';
 import { ConversionStatus, ActiveConversionsContainer, ConversionQuality } from '../types';
 
@@ -412,8 +412,7 @@ export class ActiveConversionsComponent {
 
         } catch (error: unknown) {
             console.error('Error aborting conversion:', error);
-            const errorMessage = error instanceof Error ? error.message : 'Unknown error';
-            showMessage(this.messageContainer, `Failed to abort conversion: ${errorMessage}`, 'error');
+            showMessage(this.messageContainer, `Failed to abort conversion: ${getErrorMessage(error)}`, 'error');
             // Re-enable button if abort failed
             if (abortButton) abortButton.disabled = false;
         }
