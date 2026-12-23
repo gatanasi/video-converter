@@ -2,44 +2,39 @@ package api
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/gatanasi/video-converter/internal/models"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestStatusHandler(t *testing.T) {
 	t.Run("conversion found", func(t *testing.T) {
-		env := newHandlerTestEnv(t)
+		live := startLiveAPI(t)
+		live.tools.replace("ffprobe", `echo '{"format": {"duration": "10"}}'`)
+		live.tools.replace("ffmpeg", fmt.Sprintf(`echo "converted video" > "$last"
+echo out_time_us=5000000
+while [ -e '%s' ]; do sleep 0.01; done`, live.tools.holdFile("ffmpeg")))
+		id, release := holdJobIn(live, "ffmpeg")
+		require.Eventually(t, func() bool { return live.status(id).Progress > 0 }, waitLimit, time.Millisecond)
 
-		conversionID := "test-conversion-123"
-		status := &models.ConversionStatus{
-			InputPath:  filepath.Join(env.uploadsDir, "test.mov"),
-			OutputPath: filepath.Join(env.convertedDir, "test.mp4"),
-			Format:     "mp4",
-			Quality:    "default",
-			Progress:   50.0,
-			Complete:   false,
-		}
-		env.store.SetStatus(conversionID, status)
+		running := live.status(id)
+		release()
+		done := live.waitForEnd(id)
 
-		req := httptest.NewRequest(http.MethodGet, RouteConversionStatus+conversionID, nil)
-		res := httptest.NewRecorder()
-
-		env.handler.StatusHandler(res, req)
-
-		assert.Equal(t, http.StatusOK, res.Code)
-
-		var payload models.ConversionStatusResponse
-		decodeErr := json.NewDecoder(res.Body).Decode(&payload)
-		assert.NoError(t, decodeErr)
-		assert.Equal(t, conversionID, payload.ID)
-		assert.Equal(t, 50.0, payload.Progress)
-		assert.False(t, payload.Complete)
-		assert.Equal(t, "mp4", payload.Format)
+		fileName := "test-video-" + id[:8] + ".mp4"
+		assert.Equal(t, models.ConversionStatusResponse{
+			ID: id, FileName: fileName, Format: "mp4", Quality: "default", State: "running", Progress: 50,
+		}, running)
+		assert.Equal(t, models.ConversionStatusResponse{
+			ID: id, FileName: fileName, Format: "mp4", Quality: "default", State: "done", Progress: 100,
+			Complete: true, DownloadURL: RouteDownload + fileName,
+		}, done)
 	})
 
 	t.Run("conversion not found", func(t *testing.T) {

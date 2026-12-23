@@ -173,7 +173,7 @@ func TestServer_SlowDownloadIsNotCutOff(t *testing.T) {
 	})
 }
 
-// /api/convert/drive and /api/videos/drive wait for Google before they answer.
+// /api/videos/drive waits for Google before it answers.
 func TestServer_SlowHandlerCanStillAnswer(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		server := startServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

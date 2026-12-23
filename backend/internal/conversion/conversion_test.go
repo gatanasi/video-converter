@@ -126,7 +126,7 @@ func TestProbeMedia(t *testing.T) {
 	})
 }
 
-func TestConvertVideo_KeepSoundProducesAppleCompatibleAudio(t *testing.T) {
+func TestProcess_KeepSoundProducesAppleCompatibleAudio(t *testing.T) {
 	requireFFmpeg(t)
 	if testing.Short() {
 		t.Skip("runs real ffmpeg encodes")
@@ -154,31 +154,14 @@ func TestConvertVideo_KeepSoundProducesAppleCompatibleAudio(t *testing.T) {
 			input := makeClip(t, dir, "in.mkv", tt.audioEncoder)
 			output := filepath.Join(dir, "out."+tt.targetFormat)
 
-			// Hash before converting: convertVideo deletes the input on success.
+			// Hash before converting, which removes the input
 			var inputHash string
 			if tt.wantCopy {
 				inputHash = audioPacketHash(t, input)
 			}
 
-			store := NewStore()
-			converter := NewVideoConverter(1, store)
-			job := models.ConversionJob{
-				ConversionID:     "test-" + tt.targetFormat,
-				TargetFormat:     tt.targetFormat,
-				VideoPreset:      "ultrafast",
-				VideoCRF:         28,
-				UploadedFilePath: input,
-				OutputFilePath:   output,
-				Status:           &models.ConversionStatus{Format: tt.targetFormat},
-			}
-
-			store.SetStatus(job.ConversionID, job.Status)
-			converter.convertVideo(job)
-
-			status, ok := store.GetStatus(job.ConversionID)
-			require.True(t, ok)
-			require.Empty(t, status.Error)
-			require.True(t, status.Complete)
+			status := runJob(t, newTestJob("test", input, output))
+			require.Equal(t, StateDone, status.State, status.Error)
 
 			info, err := probeMedia(t.Context(), output)
 			require.NoError(t, err)
@@ -191,7 +174,7 @@ func TestConvertVideo_KeepSoundProducesAppleCompatibleAudio(t *testing.T) {
 }
 
 // A job must not report another job's file as its own result, or modify or delete it.
-func TestConvertVideo_ExistingOutputFailsJobAndIsUntouched(t *testing.T) {
+func TestProcess_ExistingOutputFailsJobAndIsUntouched(t *testing.T) {
 	requireFFmpeg(t)
 
 	tests := []struct {
@@ -217,22 +200,8 @@ func TestConvertVideo_ExistingOutputFailsJobAndIsUntouched(t *testing.T) {
 			before, err := os.ReadFile(output)
 			require.NoError(t, err)
 
-			store := NewStore()
-			job := models.ConversionJob{
-				ConversionID:     "test",
-				TargetFormat:     "mp4",
-				VideoPreset:      "ultrafast",
-				VideoCRF:         28,
-				UploadedFilePath: input,
-				OutputFilePath:   output,
-				Status:           &models.ConversionStatus{Format: "mp4", OutputPath: output},
-			}
-			store.SetStatus(job.ConversionID, job.Status)
-			NewVideoConverter(1, store).convertVideo(job)
-
-			status, ok := store.GetStatus("test")
-			require.True(t, ok)
-			assert.True(t, status.Complete)
+			status := runJob(t, newTestJob("test", input, output))
+			assert.Equal(t, StateFailed, status.State)
 			assert.Equal(t, "Output file out.mp4 already exists", status.Error)
 
 			after, err := os.ReadFile(output)
@@ -255,61 +224,67 @@ cp "$4" "$output"
 	putInPath(t, "exiftool", ":")
 }
 
-func newTestJob(id, input, output string) models.ConversionJob {
-	return models.ConversionJob{
-		ConversionID:     id,
-		TargetFormat:     "mp4",
-		VideoPreset:      "ultrafast",
-		VideoCRF:         28,
-		UploadedFilePath: input,
-		OutputFilePath:   output,
-		Status:           &models.ConversionStatus{Format: "mp4", OutputPath: output},
+func newTestJob(id, input, output string) Job {
+	return Job{
+		ID:           id,
+		InputPath:    input,
+		OutputPath:   output,
+		TargetFormat: strings.TrimPrefix(filepath.Ext(output), "."),
+		Quality:      models.QualitySetting{Name: "test", Preset: "ultrafast", CRF: 28},
 	}
 }
 
+// runJob takes a job through a converter of its own and returns how it ended.
+func runJob(t *testing.T, job Job) Status {
+	t.Helper()
+	store := NewStore()
+	require.NoError(t, store.Enqueue(job))
+	ctx, job, ok := store.next()
+	require.True(t, ok)
+	NewVideoConverter(1, store).process(ctx, job)
+	status, ok := store.Status(job.ID)
+	require.True(t, ok)
+	require.True(t, status.State.Terminal(), "the job is still %s", status.State)
+	return status
+}
+
 // Nothing was in the way when the job started, but something is when it wants to publish.
-func TestConvertVideo_OutputCreatedMeanwhileIsUntouched(t *testing.T) {
+func TestProcess_OutputCreatedMeanwhileIsUntouched(t *testing.T) {
 	dir := t.TempDir()
 	input, output := filepath.Join(dir, "in.mkv"), filepath.Join(dir, "out.mp4")
 	require.NoError(t, os.WriteFile(input, []byte("this job's video"), 0o600))
 	copyingFFmpeg(t, fmt.Sprintf("echo 'another file' > '%s'", output))
 
-	store := NewStore()
-	job := newTestJob("test", input, output)
-	store.SetStatus(job.ConversionID, job.Status)
-	NewVideoConverter(1, store).convertVideo(job)
+	status := runJob(t, newTestJob("test", input, output))
 
-	status, _ := store.GetStatus(job.ConversionID)
-	assert.True(t, status.Complete)
+	assert.Equal(t, StateFailed, status.State)
 	assert.Equal(t, "Output file out.mp4 already exists", status.Error)
 	assert.Equal(t, []string{"out.mp4"}, filesUnder(t, dir))
 	assertFileContent(t, "another file\n", output)
 }
 
 // Jobs with the same output path are as good as impossible, but must not mix up their results.
-func TestConvertVideo_SameOutputPathSucceedsOnce(t *testing.T) {
+func TestProcess_SameOutputPathSucceedsOnce(t *testing.T) {
 	dir := t.TempDir()
 	output := filepath.Join(dir, "out.mp4")
 	copyingFFmpeg(t, "")
-	store := NewStore()
-	converter := NewVideoConverter(1, store)
 
 	var wg sync.WaitGroup
 	ids := []string{"a", "b", "c", "d", "e"}
-	for _, id := range ids {
+	statuses := make([]Status, len(ids))
+	for i, id := range ids {
 		job := newTestJob(id, filepath.Join(dir, id+".mkv"), output)
-		require.NoError(t, os.WriteFile(job.UploadedFilePath, []byte("video of "+id), 0o600))
-		store.SetStatus(id, job.Status)
-		wg.Go(func() { converter.convertVideo(job) })
+		require.NoError(t, os.WriteFile(job.InputPath, []byte("video of "+id), 0o600))
+		wg.Go(func() { statuses[i] = runJob(t, job) })
 	}
 	wg.Wait()
 
 	succeeded := []string{}
-	for _, id := range ids {
-		status, _ := store.GetStatus(id)
-		assert.True(t, status.Complete)
-		if status.Error == "" {
-			succeeded = append(succeeded, id)
+	for _, status := range statuses {
+		if status.State == StateDone {
+			succeeded = append(succeeded, status.ID)
+		} else {
+			assert.Equal(t, "Output file out.mp4 already exists", status.Error)
 		}
 	}
 	require.Len(t, succeeded, 1)
@@ -321,10 +296,11 @@ func TestProgressHandler(t *testing.T) {
 	const id = "test"
 	newJob := func(durationSeconds float64) (handle func(string), progress func() float64) {
 		store := NewStore()
-		store.SetStatus(id, &models.ConversionStatus{})
+		require.NoError(t, store.Enqueue(Job{ID: id}))
+		_, _, _ = store.next()
 		handle = NewVideoConverter(1, store).progressHandler(id, durationSeconds)
 		return handle, func() float64 {
-			status, _ := store.GetStatus(id)
+			status, _ := store.Status(id)
 			return status.Progress
 		}
 	}

@@ -66,43 +66,44 @@ func TestDriveFailuresDoNotLeakAPIKey(t *testing.T) {
 		}, "502 Bad Gateway"},
 	}
 
-	endpoints := []struct {
-		name       string
-		newRequest func(t *testing.T) *http.Request
-		serve      func(h *Handler) http.HandlerFunc
-		wantError  string
-	}{
-		{"list", func(*testing.T) *http.Request { return newListRequest("folder-id") },
-			func(h *Handler) http.HandlerFunc { return h.ListDriveVideosHandler },
-			"Failed to list videos from Google Drive"},
-		{"convert", func(t *testing.T) *http.Request { return newConvertRequest(t, "file-id") },
-			func(h *Handler) http.HandlerFunc { return h.ConvertFromDriveHandler },
-			"Failed to download file from Google Drive"},
+	// Each returns everything that the client receives, and the error message in it.
+	endpoints := map[string]func(a *liveAPI) (received, message string){
+		"Failed to list videos from Google Drive": func(a *liveAPI) (string, string) {
+			res := a.do(newListRequest("folder-id"))
+			assert.Equal(a.t, http.StatusInternalServerError, res.Code)
+			received := res.Body.String()
+			var response models.ConversionResponse
+			require.NoError(a.t, json.NewDecoder(res.Body).Decode(&response))
+			return received, response.Error
+		},
+		"Failed to download file from Google Drive": func(a *liveAPI) (string, string) {
+			id := a.start(newConvertRequest(a.t, "file-id"))
+			status := a.waitForEnd(id)
+			assert.Equal(a.t, "failed", status.State)
+			return a.request(http.MethodGet, RouteConversionStatus+id).Body.String(), status.Error
+		},
 	}
 
 	for _, failure := range failures {
-		for _, endpoint := range endpoints {
-			t.Run(failure.name+"/"+endpoint.name, func(t *testing.T) {
-				env := newHandlerTestEnv(t)
-				env.handler.Drive.APIKey = apiKey
-				server := env.useFakeDrive(t, failure.respond)
+		for wantError, call := range endpoints {
+			t.Run(failure.name+"/"+wantError, func(t *testing.T) {
+				logs := captureLogs(t)
+				live := startLiveAPI(t)
+				live.handler.Drive.APIKey = apiKey
+				server := live.useFakeDrive(t, failure.respond)
 				if failure.respond == nil {
 					server.Close()
 				}
-				logs := captureLogs(t)
-				res := httptest.NewRecorder()
 
-				endpoint.serve(env.handler)(res, endpoint.newRequest(t))
+				received, message := call(live)
+				live.handler.Converter.Stop() // Nothing writes to the log after this
 
-				assert.Equal(t, http.StatusInternalServerError, res.Code)
+				assert.Equal(t, wantError, message)
 				// "SECRET" also catches a key cut short by truncation.
-				assert.NotContains(t, res.Body.String(), "SECRET")
+				assert.NotContains(t, received, "SECRET")
 				assert.NotContains(t, logs.String(), "SECRET")
 				assert.Contains(t, logs.String(), failure.wantLog)
-
-				var response models.ConversionResponse
-				require.NoError(t, json.NewDecoder(res.Body).Decode(&response))
-				assert.Equal(t, endpoint.wantError, response.Error)
+				assertNoUploads(t, live.handlerTestEnv)
 			})
 		}
 	}
