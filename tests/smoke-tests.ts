@@ -12,11 +12,17 @@
  * - Conversion status endpoints (with mock data)
  * - Health check via config endpoint
  * - SSE stream connection
+ * - A real conversion, from the upload to the deletion of the result
  */
+
+import { execFileSync } from 'node:child_process';
+import { setTimeout as sleep } from 'node:timers/promises';
 
 // Configuration
 const BASE_URL = process.env.BASE_URL || 'http://localhost:3000';
+const CONTAINER_NAME = process.env.CONTAINER_NAME || 'video-converter';
 const TIMEOUT = 10000; // 10 seconds timeout for requests
+const CONVERSION_TIMEOUT = 60000; // For a clip of 1 second, so only a stuck conversion takes longer
 
 // Test Results
 interface TestFailure {
@@ -374,6 +380,75 @@ async function testPathTraversalProtection(): Promise<void> {
   }
 }
 
+/** Runs a program in the container, which has ffmpeg for certain, and returns its output. */
+function runInContainer(command: string[], input?: Uint8Array): Buffer {
+  return execFileSync('docker', ['exec', '--interactive', CONTAINER_NAME, ...command], { input, timeout: TIMEOUT });
+}
+
+interface ConversionStatus {
+  state: string;
+  complete: boolean;
+  error?: string;
+  fileName: string;
+  downloadUrl?: string;
+}
+
+async function waitForConversion(id: string): Promise<ConversionStatus> {
+  const deadline = Date.now() + CONVERSION_TIMEOUT;
+  for (;;) {
+    const response = await fetchWithTimeout(`${BASE_URL}/api/conversion/status/${id}`);
+    assert(response.ok, `Expected 200 for the conversion status, got ${response.status}`);
+    const status = await response.json() as ConversionStatus;
+    if (status.complete) return status;
+    assert(Date.now() < deadline, `The conversion is still ${status.state} after ${CONVERSION_TIMEOUT}ms`);
+    await sleep(250);
+  }
+}
+
+/**
+ * Test: upload, convert, download and delete a clip of 1 second.
+ * The clip is reversed and keeps its sound, because that uses the most of what the image has to
+ * provide: ffprobe has to count the frames, and ffmpeg needs its filters and both encoders.
+ */
+async function testRealConversion(): Promise<void> {
+  const clip = runInContainer(['ffmpeg', '-nostdin', '-v', 'error',
+    '-f', 'lavfi', '-i', 'testsrc=d=1:s=160x120:r=10', '-f', 'lavfi', '-i', 'sine=d=1',
+    '-c:v', 'mpeg4', '-c:a', 'aac', '-f', 'mpegts', 'pipe:1']);
+
+  const form = new FormData();
+  form.set('videoFile', new Blob([new Uint8Array(clip)]), 'smoke-test.ts');
+  form.set('targetFormat', 'mp4');
+  form.set('reverseVideo', 'true');
+  form.set('removeSound', 'false');
+  const upload = await fetchWithTimeout(`${BASE_URL}/api/convert/upload`, { method: 'POST', body: form });
+  assert(upload.status === 202, `Expected 202 for the upload, got ${upload.status}: ${await upload.clone().text()}`);
+  const { conversionId } = await upload.json() as { conversionId: string };
+
+  const status = await waitForConversion(conversionId);
+  assert(status.state === 'done', `The conversion ended as ${status.state}: ${status.error}`);
+  assert(!!status.downloadUrl, 'A finished conversion should have a download URL');
+
+  try {
+    const download = await fetchWithTimeout(`${BASE_URL}${status.downloadUrl}`);
+    assert(download.ok, `Expected 200 for the download, got ${download.status}`);
+    assert(download.headers.get('content-type') === 'video/mp4', `Expected video/mp4, got ${download.headers.get('content-type')}`);
+    const video = new Uint8Array(await download.arrayBuffer());
+    assert(video.length > 0, 'The converted video is empty');
+
+    const probe = JSON.parse(runInContainer(['ffprobe', '-v', 'error', '-count_packets',
+      '-show_entries', 'stream=codec_name,width,height,nb_read_packets', '-of', 'json', '-i', 'pipe:0'], video).toString());
+    const [picture, sound] = ['hevc', 'aac'].map(codec =>
+      probe.streams.find((stream: { codec_name: string }) => stream.codec_name === codec));
+    assert(picture?.width === 160 && picture?.height === 120 && picture?.nb_read_packets === '10' && !!sound,
+      `Expected 10 frames of 160x120 HEVC and AAC sound, got ${JSON.stringify(probe.streams)}`);
+  } finally {
+    const deletion = await fetchWithTimeout(`${BASE_URL}/api/file/delete/${status.fileName}`, { method: 'DELETE' });
+    assert(deletion.ok, `Expected 200 for the deletion, got ${deletion.status}`);
+  }
+  const deleted = await fetchWithTimeout(`${BASE_URL}${status.downloadUrl}`);
+  assert(deleted.status === 404, `Expected 404 after the deletion, got ${deleted.status}`);
+}
+
 /**
  * Main test suite
  */
@@ -403,6 +478,7 @@ async function runSmokeTests(): Promise<void> {
     await runTest('Method not allowed (405)', testMethodNotAllowed);
     await runTest('GET / (static files)', testStaticFiles);
     await runTest('Path traversal protection', testPathTraversalProtection);
+    await runTest('Real conversion (upload, convert, download, delete)', testRealConversion);
 
     // Print summary
     log('\n─────────────────────────────────────────────────────');
