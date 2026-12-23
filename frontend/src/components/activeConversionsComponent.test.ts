@@ -14,6 +14,7 @@ vi.mock('../api/apiService.js', () => ({
 }));
 
 type StreamCallbacks = {
+    onConnected: (activeIds: string[]) => void;
     onStatus: (status: ConversionStatus) => void;
     onRemoval: (conversionId: string) => void;
     onError?: (error: Event | Error) => void;
@@ -126,17 +127,105 @@ describe('ActiveConversionsComponent (SSE mode)', () => {
         expect(container.classList.contains('hidden')).toBe(true);
     });
 
-    it('ignores completed statuses for conversions it never tracked', () => {
-        callbacks.onStatus(runningStatus({ state: 'done', progress: 100 }));
-        expect(container.querySelector('.multi-progress-item')).toBeNull();
-        expect(container.classList.contains('hidden')).toBe(true);
+    // The stream merges events that a client has not read yet, so the first one may be the last.
+    it('shows how a conversion ended that it did not see before', () => {
+        callbacks.onStatus(runningStatus({ state: 'failed', error: 'File not found' }));
+        expect(container.querySelector('.multi-progress-error')?.textContent).toBe('File not found');
+        callbacks.onStatus(runningStatus({ id: 'conv-2', state: 'done', progress: 100 }));
+        expect(container.querySelectorAll('.multi-progress-item')).toHaveLength(2);
+        expect(onConversionComplete).toHaveBeenCalledOnce();
     });
 
-    it('removes items when the server reports removal', () => {
+    it('says so when the server has forgotten a conversion that seemed active', () => {
         callbacks.onStatus(runningStatus());
         callbacks.onRemoval('conv-1');
-        expect(container.querySelector('.multi-progress-item')).toBeNull();
-        expect(container.classList.contains('hidden')).toBe(true);
+        expect(container.querySelector('.multi-progress-item')?.textContent).toContain('Library');
+    });
+
+    describe('after the connection was lost', () => {
+        const server = vi.mocked(apiService);
+        const item = (id: string) => container.querySelector<HTMLElement>(`[data-id=${id}]`);
+
+        beforeEach(() => {
+            vi.spyOn(console, 'warn').mockImplementation(() => {});
+            vi.spyOn(console, 'error').mockImplementation(() => {});
+            server.listActiveConversions.mockReset().mockResolvedValue([runningStatus({ progress: 50 })]);
+            server.getConversionStatus.mockReset();
+            callbacks.onConnected([]);
+            callbacks.onStatus(runningStatus());
+        });
+
+        it('polls until the stream is back', async () => {
+            callbacks.onError!(new Event('error'));
+            await vi.advanceTimersByTimeAsync(0);
+            expect(container.querySelector('.multi-progress-percent')?.textContent).toBe('50%');
+            await vi.advanceTimersByTimeAsync(10000);
+            const requests = server.listActiveConversions.mock.calls.length;
+            expect(requests).toBeGreaterThan(3);
+
+            callbacks.onError!(new Event('error')); // Another failed attempt changes nothing
+            await vi.advanceTimersByTimeAsync(0);
+            expect(server.listActiveConversions).toHaveBeenCalledTimes(requests);
+
+            callbacks.onConnected(['conv-1']);
+            await vi.advanceTimersByTimeAsync(60000);
+            expect(server.listActiveConversions).toHaveBeenCalledTimes(requests);
+            expect(server.getConversionStatus).not.toHaveBeenCalled();
+            expect(item('conv-1')?.dataset.state).toBe('running');
+        });
+
+        it('asks how the conversions ended that are not active any more', async () => {
+            callbacks.onStatus(runningStatus({ id: 'conv-2' }));
+            server.getConversionStatus.mockImplementation(async id => runningStatus({
+                id, state: 'done', progress: 100, downloadUrl: '/download/movie.mp4',
+            }));
+            callbacks.onConnected(['conv-1']);
+            await vi.advanceTimersByTimeAsync(0);
+            expect(server.getConversionStatus.mock.calls).toEqual([['conv-2']]);
+            expect(item('conv-1')?.dataset.state).toBe('running');
+            expect(item('conv-2')?.dataset.state).toBe('done');
+            expect(item('conv-2')?.querySelector('.multi-progress-download')).not.toBeNull();
+            expect(onConversionComplete).toHaveBeenCalledOnce();
+        });
+
+        it('refreshes the files if the server has already forgotten the conversion', async () => {
+            server.getConversionStatus.mockResolvedValue(null);
+            callbacks.onConnected([]);
+            await vi.advanceTimersByTimeAsync(0);
+            expect(item('conv-1')?.textContent).toContain('Library');
+            expect(item('conv-1')?.querySelector('.abort-button')).toBeNull();
+            expect(onConversionComplete).toHaveBeenCalledOnce();
+        });
+
+        it('keeps asking until it gets an answer', async () => {
+            server.getConversionStatus.mockRejectedValueOnce(new Error('Bad Gateway'))
+                .mockResolvedValue(runningStatus({ state: 'failed', error: 'it broke' }));
+            callbacks.onConnected([]);
+            await vi.advanceTimersByTimeAsync(0);
+            expect(item('conv-1')?.dataset.state).toBe('running');
+            await vi.advanceTimersByTimeAsync(2000);
+            expect(item('conv-1')?.dataset.state).toBe('failed');
+            await vi.advanceTimersByTimeAsync(5000);
+            expect(server.getConversionStatus).toHaveBeenCalledTimes(2);
+        });
+
+        it('does not ask about conversions whose end it has seen', async () => {
+            callbacks.onStatus(runningStatus({ state: 'aborted' }));
+            callbacks.onConnected([]);
+            await vi.advanceTimersByTimeAsync(0);
+            expect(server.getConversionStatus).not.toHaveBeenCalled();
+        });
+
+        it('ignores a list that is older than the new connection', async () => {
+            let answer!: (list: ConversionStatus[]) => void;
+            server.listActiveConversions.mockReturnValue(new Promise(resolve => { answer = resolve; }));
+            callbacks.onError!(new Event('error'));
+            callbacks.onConnected(['conv-1']);
+            answer([runningStatus({ id: 'ended-meanwhile' })]);
+            await vi.advanceTimersByTimeAsync(0);
+            expect(item('ended-meanwhile')).toBeNull();
+            expect(item('conv-1')?.dataset.state).toBe('running');
+        });
     });
 
     it.each([
@@ -223,97 +312,78 @@ describe('ActiveConversionsComponent (SSE mode)', () => {
     });
 });
 
-describe('ActiveConversionsComponent (polling fallback)', () => {
-    beforeEach(() => {
+describe('ActiveConversionsComponent (polling)', () => {
+    const server = vi.mocked(apiService);
+    let container: HTMLElement;
+    let onConversionComplete: ReturnType<typeof vi.fn<() => void>>;
+    let component: ActiveConversionsComponent;
+    const row = () => container.querySelector<HTMLElement>('.multi-progress-item');
+
+    beforeEach(async () => {
         vi.useFakeTimers();
-        document.body.innerHTML = '';
+        vi.spyOn(console, 'error').mockImplementation(() => {});
+        container = document.createElement('div');
+        server.isActiveConversionStreamSupported.mockReturnValue(false);
+        server.listActiveConversions.mockReset().mockResolvedValue([runningStatus({ progress: 10 })]);
+        server.getConversionStatus.mockReset();
+        onConversionComplete = vi.fn<() => void>();
+        component = new ActiveConversionsComponent({
+            container,
+            messageContainer: document.createElement('div'),
+            onConversionComplete,
+        });
+        await vi.advanceTimersByTimeAsync(0);
     });
 
     afterEach(() => {
+        component.destroy();
         vi.useRealTimers();
     });
 
-    it('polls the active conversion list when SSE is unsupported', async () => {
-        const container = document.createElement('div');
-        container.classList.add('hidden');
-        document.body.appendChild(container);
-
-        vi.mocked(apiService.isActiveConversionStreamSupported).mockReturnValue(false);
-        vi.mocked(apiService.listActiveConversions).mockResolvedValue([runningStatus()]);
-
-        const component = new ActiveConversionsComponent({
-            container,
-            messageContainer: document.createElement('div'),
-        });
-
-        await vi.waitFor(() => {
-            expect(apiService.listActiveConversions).toHaveBeenCalled();
-        });
-        await vi.waitFor(() => {
-            expect(container.querySelector('.multi-progress-item')).not.toBeNull();
-        });
+    it('takes the progress of all conversions from the list', async () => {
         expect(container.classList.contains('hidden')).toBe(false);
-
-        component.destroy();
+        expect(row()?.querySelector('.multi-progress-percent')?.textContent).toBe('10%');
+        server.listActiveConversions.mockResolvedValue([runningStatus({ progress: 55 })]);
+        await vi.advanceTimersByTimeAsync(2000);
+        expect(row()?.querySelector('.multi-progress-percent')?.textContent).toBe('55%');
+        expect(server.getConversionStatus).not.toHaveBeenCalled();
     });
 
-    it('polls individual conversion status and updates progress over time', async () => {
-        const container = document.createElement('div');
-        container.classList.add('hidden');
-        document.body.appendChild(container);
-
-        vi.mocked(apiService.isActiveConversionStreamSupported).mockReturnValue(false);
-        vi.mocked(apiService.listActiveConversions).mockResolvedValue([runningStatus({ progress: 10 })]);
-        vi.mocked(apiService.getConversionStatus).mockResolvedValue(runningStatus({ progress: 55 }));
-
-        const component = new ActiveConversionsComponent({
-            container,
-            messageContainer: document.createElement('div'),
-        });
-
-        // Initial list poll (primed on construction) renders the item at its starting progress.
-        await vi.waitFor(() => {
-            expect(container.querySelector('.multi-progress-percent')?.textContent).toBe('10%');
-        });
-
-        // The 2s per-item progress interval should fetch and apply the latest status.
+    it('shows how a conversion ended once it is not in the list any more', async () => {
+        server.listActiveConversions.mockResolvedValue([]);
+        server.getConversionStatus.mockResolvedValue(
+            runningStatus({ state: 'done', progress: 100, downloadUrl: '/download/movie.mp4' }));
         await vi.advanceTimersByTimeAsync(2000);
-        expect(apiService.getConversionStatus).toHaveBeenCalledWith('conv-1');
-        expect(container.querySelector('.multi-progress-percent')?.textContent).toBe('55%');
+        expect(row()?.dataset.state).toBe('done');
+        expect(row()?.querySelector('.multi-progress-download')).not.toBeNull();
+        expect(onConversionComplete).toHaveBeenCalledOnce();
 
-        component.destroy();
+        await vi.advanceTimersByTimeAsync(9000);
+        expect(row()).not.toBeNull();
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(row()).toBeNull();
+        expect(server.getConversionStatus).toHaveBeenCalledOnce();
+        expect(onConversionComplete).toHaveBeenCalledOnce();
     });
 
-    it('completes and removes the item once polling reports completion', async () => {
-        const container = document.createElement('div');
-        container.classList.add('hidden');
-        document.body.appendChild(container);
+    it('keeps the rows while the server does not answer', async () => {
+        server.listActiveConversions.mockRejectedValue(new Error('Failed to fetch'));
+        await vi.advanceTimersByTimeAsync(20000);
+        expect(row()?.dataset.state).toBe('running');
+    });
 
-        vi.mocked(apiService.isActiveConversionStreamSupported).mockReturnValue(false);
-        vi.mocked(apiService.listActiveConversions).mockResolvedValue([runningStatus({ progress: 90 })]);
-        vi.mocked(apiService.getConversionStatus).mockResolvedValue(
-            runningStatus({ state: 'done', progress: 100, downloadUrl: '/download/movie.mp4' })
-        );
+    it('shows a new conversion even if it ends before the next list', async () => {
+        server.getConversionStatus.mockImplementation(async id =>
+            runningStatus({ id, state: 'failed', error: 'File not found' }));
+        component.track('fast');
+        await vi.advanceTimersByTimeAsync(0);
+        expect(container.querySelector('[data-id=fast]')?.textContent).toContain('File not found');
+    });
 
-        const component = new ActiveConversionsComponent({
-            container,
-            messageContainer: document.createElement('div'),
-        });
-
-        await vi.waitFor(() => {
-            expect(container.querySelector('.multi-progress-item')).not.toBeNull();
-        });
-
-        // The 2s per-item progress interval should observe completion and render the download link.
-        await vi.advanceTimersByTimeAsync(2000);
-        const item = container.querySelector<HTMLElement>('.multi-progress-item');
-        expect(item?.dataset.state).toBe('done');
-        expect(container.querySelector('.multi-progress-download')).not.toBeNull();
-
-        // Completed items are removed from the DOM after the standard removal delay.
+    it('stops when it is destroyed', async () => {
+        component.destroy();
+        const requests = server.listActiveConversions.mock.calls.length;
         await vi.advanceTimersByTimeAsync(10000);
-        expect(container.querySelector('.multi-progress-item')).toBeNull();
-
-        component.destroy();
+        expect(server.listActiveConversions).toHaveBeenCalledTimes(requests);
     });
 });

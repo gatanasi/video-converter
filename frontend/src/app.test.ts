@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from './app';
 import apiService from './api/apiService';
+import { ActiveConversionsComponent } from './components/activeConversionsComponent';
 import { loadPage, stubPreview } from './test/loadPage';
 
 vi.mock('./api/apiService.js', () => ({
@@ -8,7 +9,6 @@ vi.mock('./api/apiService.js', () => ({
         getServerConfig: vi.fn().mockResolvedValue({ defaultDriveFolderId: '', maxUploadSizeBytes: 1000 }),
         isActiveConversionStreamSupported: () => true,
         connectActiveConversionsStream: () => vi.fn(),
-        listActiveConversions: vi.fn().mockResolvedValue([]),
         listFiles: vi.fn().mockResolvedValue([]),
         listVideos: vi.fn(),
         convertFromDrive: vi.fn().mockResolvedValue({ success: true }),
@@ -297,13 +297,15 @@ describe('Video conversion page', () => {
         document.querySelector<HTMLButtonElement>('#select-all-btn')!.click();
         const start = vi.mocked(apiService.convertFromDrive)
             .mockResolvedValueOnce({ success: false, error: 'Access denied' })
-            .mockResolvedValueOnce({ success: true })
+            .mockResolvedValueOnce({ success: true, conversionId: 'job-of-second' })
             .mockRejectedValueOnce(new Error('Quota exceeded'));
+        const track = vi.spyOn(ActiveConversionsComponent.prototype, 'track');
         convert.click();
         app.activateTab('files');
         expect(document.querySelector('#files-panel [role=status]')?.textContent).toContain('Starting Drive');
         await vi.waitFor(() => expect(switchSource.disabled).toBe(false));
         expect(document.querySelector('#files-panel [role=alert]')?.textContent).toContain('2 failed');
+        expect(track.mock.calls).toEqual([['job-of-second']]);
         app.activateTab('convert');
         expect(feedback.querySelector('.warning')?.textContent).toContain('one.mp4: Access denied');
         expect(messages.textContent).toBe('');

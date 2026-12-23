@@ -483,7 +483,7 @@
     .multi-progress-percent { color: var(--success); }
   }
 
-  .multi-progress-item:is([data-state="failed"], [data-state="aborted"]) .multi-progress-bar-container {
+  .multi-progress-item:is([data-state="failed"], [data-state="aborted"], [data-state="forgotten"]) .multi-progress-bar-container {
     display: none;
   }
 
@@ -493,6 +493,10 @@
 
   .multi-progress-item[data-state="aborted"] .multi-progress-info {
     opacity: 0.5;
+  }
+
+  .multi-progress-item[data-state="forgotten"] :is(.multi-progress-percent, .multi-progress-error) {
+    color: var(--warning);
   }
 
   @media (forced-colors: active) {

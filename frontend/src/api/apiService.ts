@@ -1,6 +1,8 @@
 import { ConversionOptions, DriveConversionRequest, ConversionResponse, ConversionStatus, ServerConfig, FileInfo, Video } from '../types';
 
 type ActiveConversionStreamCallbacks = {
+    /** The stream works from now on. It sends the status of each active conversion next. */
+    onConnected: (activeIds: string[]) => void;
     onStatus: (status: ConversionStatus) => void;
     onRemoval: (conversionId: string) => void;
     onError?: (error: Event | Error) => void;
@@ -12,15 +14,22 @@ type ActiveConversionStreamCallbacks = {
  */
 const UPLOAD_STALL_LIMIT = 6 * 60 * 1000;
 
+/** An answer that says that the request failed. */
+class ResponseError extends Error {
+    constructor(message: string, readonly status: number) {
+        super(message);
+    }
+}
+
 /** Describe a failed request with the server's own message, if the response has one. */
-function responseError(status: number, statusText: string, body: string): Error {
+function responseError(status: number, statusText: string, body: string): ResponseError {
     let message: string | undefined;
     try {
         message = JSON.parse(body)?.error;
     } catch {
         // Not from our server, for example the error page of a proxy
     }
-    return new Error(message || statusText || `HTTP error ${status}`);
+    return new ResponseError(message || statusText || `HTTP error ${status}`, status);
 }
 
 /**
@@ -180,14 +189,20 @@ class ApiService {
     /**
      * Get the status of a specific conversion.
      * @param conversionId - ID of the conversion.
-     * @returns Conversion status object.
+     * @returns Conversion status object, or null if the server does not know the conversion. It
+     * forgets a conversion an hour after its end, and all of them when it restarts.
      */
-    async getConversionStatus(conversionId: string): Promise<ConversionStatus> {
-        return this.apiRequest<ConversionStatus>(
-            `/api/conversion/status/${encodeURIComponent(conversionId)}`,
-            {},
-            'getConversionStatus'
-        );
+    async getConversionStatus(conversionId: string): Promise<ConversionStatus | null> {
+        try {
+            return await this.apiRequest<ConversionStatus>(
+                `/api/conversion/status/${encodeURIComponent(conversionId)}`,
+                {},
+                'getConversionStatus'
+            );
+        } catch (error: unknown) {
+            if (error instanceof ResponseError && error.status === 404) return null;
+            throw error;
+        }
     }
 
     /**
@@ -288,22 +303,44 @@ class ApiService {
             const eventSource = new EventSource(this.activeConversionStreamEndpoint);
             this.activeConversionEventSource = eventSource;
 
-            eventSource.addEventListener('status', this.handleActiveConversionStatusEvent as EventListener);
-            eventSource.addEventListener('removed', this.handleActiveConversionRemovalEvent as EventListener);
+            this.listen(eventSource, 'connection_established', ({ activeIds }: { activeIds: string[] }) => {
+                this.activeConversionCallbacks.forEach(callbacks => callbacks.onConnected(activeIds));
+            });
+            this.listen(eventSource, 'status', ({ status }: { status: ConversionStatus }) => {
+                this.activeConversionCallbacks.forEach(callbacks => callbacks.onStatus(status));
+            });
+            this.listen(eventSource, 'removed', ({ conversionId }: { conversionId: string }) => {
+                this.activeConversionCallbacks.forEach(callbacks => callbacks.onRemoval(conversionId));
+            });
             eventSource.onopen = () => {
                 if (this.activeConversionReconnectTimer !== null) {
                     window.clearTimeout(this.activeConversionReconnectTimer);
                     this.activeConversionReconnectTimer = null;
                 }
             };
-            eventSource.onerror = (event: Event) => {
-                this.notifyActiveConversionError(event);
-                this.restartActiveConversionStream();
-            };
+            eventSource.onerror = (event: Event) => this.failActiveConversionStream(event);
         } catch (error: unknown) {
-            this.notifyActiveConversionError(error instanceof Error ? error : new Error(String(error)));
-            this.restartActiveConversionStream();
+            this.failActiveConversionStream(error instanceof Error ? error : new Error(String(error)));
         }
+    }
+
+    private listen<T>(source: EventSource, type: string, handle: (data: T) => void): void {
+        source.addEventListener(type, (event: MessageEvent) => {
+            let data: T;
+            try {
+                data = JSON.parse(event.data);
+            } catch (error: unknown) {
+                // The page may have missed something. A new connection starts with the current state.
+                this.failActiveConversionStream(error as Error);
+                return;
+            }
+            handle(data);
+        });
+    }
+
+    private failActiveConversionStream(error: Event | Error): void {
+        this.activeConversionCallbacks.forEach(callbacks => callbacks.onError?.(error));
+        this.restartActiveConversionStream();
     }
 
     private restartActiveConversionStream(): void {
@@ -325,8 +362,6 @@ class ApiService {
 
     private teardownActiveConversionStream(): void {
         if (this.activeConversionEventSource) {
-            this.activeConversionEventSource.removeEventListener('status', this.handleActiveConversionStatusEvent as EventListener);
-            this.activeConversionEventSource.removeEventListener('removed', this.handleActiveConversionRemovalEvent as EventListener);
             this.activeConversionEventSource.onerror = null;
             this.activeConversionEventSource.onopen = null;
             this.activeConversionEventSource.close();
@@ -337,69 +372,6 @@ class ApiService {
             window.clearTimeout(this.activeConversionReconnectTimer);
             this.activeConversionReconnectTimer = null;
         }
-    }
-
-    private handleActiveConversionStatusEvent = (event: MessageEvent): void => {
-        try {
-            const payload = JSON.parse(event.data) as {
-                conversionId?: string;
-                status?: ConversionStatus;
-            };
-
-            if (!payload || !payload.status) {
-                return;
-            }
-
-            const conversionId = payload.status.id || payload.conversionId;
-            if (!conversionId) {
-                return;
-            }
-
-            const normalizedStatus: ConversionStatus = {
-                ...payload.status,
-                id: conversionId,
-            };
-
-            this.notifyActiveConversionStatus(normalizedStatus);
-        } catch (error: unknown) {
-            this.notifyActiveConversionError(error instanceof Error ? error : new Error(String(error)));
-        }
-    };
-
-    private handleActiveConversionRemovalEvent = (event: MessageEvent): void => {
-        try {
-            const payload = JSON.parse(event.data) as {
-                conversionId?: string;
-                status?: ConversionStatus;
-            };
-
-            const conversionId = payload?.conversionId || payload?.status?.id;
-            if (!conversionId) {
-                return;
-            }
-
-            this.notifyActiveConversionRemoval(conversionId);
-        } catch (error: unknown) {
-            this.notifyActiveConversionError(error instanceof Error ? error : new Error(String(error)));
-        }
-    };
-
-    private notifyActiveConversionStatus(status: ConversionStatus): void {
-        this.activeConversionCallbacks.forEach(callbacks => {
-            callbacks.onStatus(status);
-        });
-    }
-
-    private notifyActiveConversionRemoval(conversionId: string): void {
-        this.activeConversionCallbacks.forEach(callbacks => {
-            callbacks.onRemoval(conversionId);
-        });
-    }
-
-    private notifyActiveConversionError(error: Event | Error): void {
-        this.activeConversionCallbacks.forEach(callbacks => {
-            callbacks.onError?.(error);
-        });
     }
 }
 

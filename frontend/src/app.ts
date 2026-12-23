@@ -303,6 +303,7 @@ export class App {
             };
             try {
                 const response = await apiService.convertFromDrive(conversionData);
+                if (response.conversionId) this.activeConversionsComponent.track(response.conversionId);
                 return response.success ? null : { video, reason: response.error || 'Unknown error' };
             } catch (error: unknown) {
                 console.error(`Drive conversion start error for ${video.name}:`, error);
@@ -320,9 +321,6 @@ export class App {
         } else {
             showMessage(this.messageArea, `${summary} Track progress below.`, 'success');
         }
-
-        // Trigger active conversions refresh
-        this.activeConversionsComponent.loadActiveConversions();
 
         this.videoListComponent.setSelection(failures.map(failure => failure.video));
     }
@@ -365,8 +363,7 @@ export class App {
                     `Converting ${file.name}. Track progress below.`,
                     'success'
                 );
-                // Trigger active conversions refresh
-                this.activeConversionsComponent.loadActiveConversions();
+                if (response.conversionId) this.activeConversionsComponent.track(response.conversionId);
                 // Clear file input after successful start
                 this.uploadSource.clear();
             } else {
