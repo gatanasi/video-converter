@@ -1,5 +1,4 @@
 import { ConversionOptions, DriveConversionRequest, ConversionResponse, ConversionStatus, ServerConfig, FileInfo, Video } from '../types';
-import configManager from '../config/configManager.js';
 
 type ActiveConversionStreamCallbacks = {
     onStatus: (status: ConversionStatus) => void;
@@ -11,7 +10,6 @@ type ActiveConversionStreamCallbacks = {
  * API Service - Handles all communication with the backend API.
  */
 class ApiService {
-    private baseUrl: string;
     private readonly supportsEventSource: boolean;
     private readonly activeConversionStreamEndpoint = '/api/conversions/stream';
     private readonly activeConversionReconnectDelay = 15000;
@@ -20,7 +18,6 @@ class ApiService {
     private activeConversionReconnectTimer: number | null;
 
     constructor() {
-        this.baseUrl = configManager.apiBaseUrl || '';
         this.supportsEventSource = typeof window !== 'undefined' && 'EventSource' in window;
         this.activeConversionEventSource = null;
         this.activeConversionReconnectTimer = null;
@@ -37,7 +34,7 @@ class ApiService {
      */
     private async apiRequest<T = any>(endpoint: string, options: RequestInit = {}, errorContext: string = 'API call'): Promise<T> {
         try {
-            const response = await fetch(`${this.baseUrl}${endpoint}`, options);
+            const response = await fetch(endpoint, options);
 
             if (!response.ok) {
                 let errorData: { error?: string } = {};
@@ -182,7 +179,7 @@ class ApiService {
             });
             
             // Open and send the request
-            xhr.open('POST', `${this.baseUrl}/api/convert/upload`);
+            xhr.open('POST', '/api/convert/upload');
             xhr.timeout = 900000; // 15 minutes timeout
             xhr.send(formData);
         });
@@ -295,10 +292,8 @@ class ApiService {
             this.activeConversionReconnectTimer = null;
         }
 
-        const streamUrl = `${this.baseUrl}${this.activeConversionStreamEndpoint}`;
-
         try {
-            const eventSource = new EventSource(streamUrl);
+            const eventSource = new EventSource(this.activeConversionStreamEndpoint);
             this.activeConversionEventSource = eventSource;
 
             eventSource.addEventListener('status', this.handleActiveConversionStatusEvent as EventListener);
