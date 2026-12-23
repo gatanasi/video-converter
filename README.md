@@ -25,9 +25,9 @@ Convert videos from your device or Google Drive to different formats with a simp
 3. Choose a quality preset. **Remove sound** is on by default. Turn it off to keep the audio.
 4. Select **Convert to MOV** or **Convert to MP4** to start uploading. Track progress below the converter and download the result there, or open **Library** later.
 
-For a batch, select **Google Drive** (the triangular Drive icon on phones), paste a shared folder ID or link, then select **Load videos**. Choose the videos to convert with the same settings. If some requests fail, only those videos stay selected. Check the error and select **Convert** again to retry them. Each video is downloaded from Drive when its conversion starts, so a video that cannot be downloaded shows its error below the converter instead.
+For a batch, select **Google Drive** (the triangular Drive icon on phones), paste a shared folder ID or link, then select **Load videos**. Choose the videos to convert with the same settings. If some requests fail, only those videos stay selected. Check the error and select **Convert** again to retry them. Each video is downloaded from Drive when its conversion starts. If that fails, the error stays below the converter until you dismiss it. Select the video again to retry.
 
-You can abort a conversion at any time, also while it waits for its turn. This deletes the unfinished video.
+The list below the converter shows waiting, running and failed conversions. You can abort a conversion at any time, also while it waits for its turn. This deletes the unfinished video. If the page loses its connection, it catches up when the server is reachable again.
 
 Select **Google Drive** again to return to local uploads. Switching sources clears the current selection.
 
@@ -108,7 +108,7 @@ Create a `.env` file with these settings:
 | `VERSION` | `latest` | Docker image version (e.g., `1.2.3`) |
 | `HOST_PORT` | `3000` | Port to expose on host machine |
 | `WORKER_COUNT` | CPU cores | Number of concurrent conversions |
-| `MAX_FILE_SIZE_MB` | `2000` | Maximum file size in MB |
+| `MAX_FILE_SIZE_MB` | `2000` | Maximum file size in MB. The page refuses larger files before uploading them |
 | `DEFAULT_DRIVE_FOLDER_ID` | - | Pre-fill a default Google Drive folder |
 
 ### Example .env
