@@ -10,7 +10,7 @@ import { ConversionFormComponent } from './components/conversionFormComponent.js
 import { FileListComponent } from './components/fileListComponent.js';
 import { VideoListComponent } from './components/videoListComponent.js';
 import { UploadSourceComponent } from './components/uploadSourceComponent.js';
-import { showMessage, clearMessages, setLiveText } from './utils/utils.js';
+import { showMessage, clearMessages, getErrorMessage, setLiveText } from './utils/utils.js';
 import { ThemeController } from './theme.js';
 import { Video, ConversionOptions } from './types';
 
@@ -273,8 +273,7 @@ export class App {
         } catch (error: unknown) {
             if (request !== this.driveRequest) return;
             console.error('Error loading videos:', error);
-            const errorMessage = error instanceof Error ? error.message : 'Unknown error';
-            showMessage(this.sourceMessages, `Failed to load videos: ${errorMessage}`, 'error');
+            showMessage(this.sourceMessages, `Failed to load videos: ${getErrorMessage(error)}`, 'error');
         } finally {
             if (request === this.driveRequest) this.finishDriveLoad();
         }
@@ -306,9 +305,8 @@ export class App {
                 const response = await apiService.convertFromDrive(conversionData);
                 return response.success ? null : { video, reason: response.error || 'Unknown error' };
             } catch (error: unknown) {
-                const message = error instanceof Error ? error.message : 'Unknown error';
                 console.error(`Drive conversion start error for ${video.name}:`, error);
-                return { video, reason: message };
+                return { video, reason: getErrorMessage(error) };
             }
         }));
 
@@ -375,9 +373,8 @@ export class App {
                 );
             }
         } catch (error: unknown) {
-            const errorMessage = error instanceof Error ? error.message : 'Unknown error';
             this.showSubmissionFailure(
-                `Error starting upload/conversion for ${file.name}: ${errorMessage}`,
+                `Error starting upload/conversion for ${file.name}: ${getErrorMessage(error)}`,
                 failureSummary
             );
             console.error(`Upload/conversion start error for ${file.name}:`, error);
@@ -417,8 +414,7 @@ export class App {
             if (reason === 'reset') {
                 showMessage(this.sourceMessages, 'Folder ID input cleared, but failed to load server default.', 'warning');
             } else {
-                const message = error instanceof Error ? error.message : 'Failed to load server configuration.';
-                showMessage(this.messageArea, message, 'error');
+                showMessage(this.messageArea, getErrorMessage(error), 'error');
             }
         }
     }

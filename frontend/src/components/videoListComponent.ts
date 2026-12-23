@@ -1,5 +1,5 @@
 import { VideoListContainer, Video } from '../types';
-import { escapeHtml, formatBytes, setLiveText } from '../utils/utils';
+import { escapeHtml, formatBytes, formatDate, setLiveText } from '../utils/utils';
 
 /**
  * Video List Component - Displays videos from Google Drive and handles selection.
@@ -112,14 +112,6 @@ export class VideoListComponent {
         const row = document.createElement('tr');
         row.dataset.id = video.id;
 
-        let formattedDate = 'N/A';
-        if (video.modifiedTime) {
-            try {
-                const date = new Date(video.modifiedTime);
-                formattedDate = `${date.toLocaleDateString()} ${date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
-            } catch (e) { console.error("Error formatting date:", e); }
-        }
-
         const mimeTypeShort = video.mimeType ? video.mimeType.split('/')[1] || 'unknown' : 'unknown';
         const sizeFormatted = video.size ? formatBytes(video.size) : 'N/A';
         const safeName = escapeHtml(video.name);
@@ -132,7 +124,7 @@ export class VideoListComponent {
             <td class="video-name" title="${safeName}">${safeName}</td>
             <td class="video-size cell-muted">${sizeFormatted}</td>
             <td class="video-type cell-muted">${escapeHtml(mimeTypeShort)}</td>
-            <td class="video-date cell-muted">${formattedDate}</td>
+            <td class="video-date cell-muted">${formatDate(video.modifiedTime)}</td>
         `;
 
         const checkbox = row.querySelector<HTMLInputElement>('.video-checkbox');

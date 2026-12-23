@@ -1,5 +1,7 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
-import { clearMessages, copyTextToClipboard, createProgressItem, escapeHtml, formatBytes, showMessage } from './utils';
+import {
+    clearMessages, copyTextToClipboard, createProgressItem, escapeHtml, formatBytes, formatDate, getErrorMessage, showMessage,
+} from './utils';
 
 describe('formatBytes', () => {
     it('formats zero and invalid input as 0 Bytes', () => {
@@ -17,6 +19,30 @@ describe('formatBytes', () => {
     it('respects the decimals argument', () => {
         expect(formatBytes(1536, 0)).toBe('2 KB');
         expect(formatBytes(1234567, 1)).toBe('1.2 MB');
+    });
+});
+
+describe('formatDate', () => {
+    it('shows the local date and the time without seconds', () => {
+        const time = new Date(2026, 0, 31, 9, 5, 59);
+        const text = formatDate(time.toISOString());
+        expect(text).toContain(time.toLocaleDateString());
+        expect(text).toContain('05');
+        expect(text).not.toContain('59');
+    });
+
+    it.each([undefined, '', 'yesterday'])('shows N/A for %j', value => {
+        expect(formatDate(value)).toBe('N/A');
+    });
+});
+
+describe('getErrorMessage', () => {
+    it('uses the message of an error', () => {
+        expect(getErrorMessage(new TypeError('Failed to fetch'))).toBe('Failed to fetch');
+    });
+
+    it('does not trust anything else to be readable', () => {
+        expect(getErrorMessage({ code: 7 })).toBe('Unknown error');
     });
 });
 
