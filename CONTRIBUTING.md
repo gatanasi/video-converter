@@ -355,7 +355,7 @@ You can run CI checks locally before pushing:
 # Backend linting and tests
 cd backend
 golangci-lint run
-go test -v ./...
+go test -race -v ./... # Needs a C compiler
 
 # Frontend typecheck + tests (from the workspace root)
 pnpm --filter ./frontend run test
