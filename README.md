@@ -63,7 +63,8 @@ ALLOWED_ORIGINS=http://your-server-ip:3000
 VERSION=latest
 EOF
 
-# Note: ALLOWED_ORIGINS should match the URL where you'll access the web interface
+# Note: ALLOWED_ORIGINS keeps other websites from using your server.
+# Set it to the URL where you'll access the web interface.
 
 # 4. Start the application
 docker compose up -d
@@ -99,7 +100,7 @@ Create a `.env` file with these settings:
 | Variable | Description |
 |----------|-------------|
 | `GOOGLE_DRIVE_API_KEY` | Your Google Drive API key (see below) |
-| `ALLOWED_ORIGINS` | Comma-separated list of allowed URLs (e.g., `https://converter.example.com,https://converter.home.example.com`) |
+| `ALLOWED_ORIGINS` | Comma-separated list of the URLs whose pages may use the server (e.g., `https://converter.example.com,https://converter.home.example.com`). The app's own page always may. If this is not set, every website may |
 
 ### Optional
 
@@ -185,7 +186,7 @@ docker run -d \
   --name video-converter \
   -p 3000:3000 \
   -e GOOGLE_DRIVE_API_KEY="your_api_key" \
-  -e ALLOWED_ORIGINS="http://localhost:8080" \
+  -e ALLOWED_ORIGINS="http://localhost:3000" \
   -v ./uploads:/app/uploads \
   -v ./converted:/app/converted \
   ghcr.io/gatanasi/video-converter:latest
