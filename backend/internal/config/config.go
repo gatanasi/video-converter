@@ -26,6 +26,9 @@ func New() models.Config {
 
 	config.WorkerCount = parsePositiveIntEnv("WORKER_COUNT", constants.DefaultWorkerCount)
 
+	reverseMemoryLimitMB := parsePositiveIntEnv("REVERSE_MEMORY_LIMIT_MB", constants.DefaultReverseMemoryLimitMB)
+	config.ReverseMemoryLimit = int64(reverseMemoryLimitMB) * 1024 * 1024
+
 	config.DefaultDriveFolderId = getEnv("DEFAULT_DRIVE_FOLDER_ID", "")
 	if config.DefaultDriveFolderId != "" {
 		log.Printf("Default Google Drive Folder ID configured: %s", config.DefaultDriveFolderId)
@@ -51,8 +54,8 @@ func New() models.Config {
 		}
 	}
 
-	log.Printf("Configuration loaded: Port=%s, MaxFileSize=%dMB, Workers=%d, AllowedOrigins=%v",
-		config.Port, maxFileSizeMB, config.WorkerCount, config.AllowedOrigins)
+	log.Printf("Configuration loaded: Port=%s, MaxFileSize=%dMB, Workers=%d, ReverseMemoryLimit=%dMB, AllowedOrigins=%v",
+		config.Port, maxFileSizeMB, config.WorkerCount, reverseMemoryLimitMB, config.AllowedOrigins)
 
 	return config
 }

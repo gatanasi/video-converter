@@ -120,3 +120,52 @@ func TestConvert_FileNames(t *testing.T) {
 		}
 	}
 }
+
+// A reversed video is kept in memory as a whole, so one that needs too much is refused.
+func TestConvert_ReverseMemoryLimit(t *testing.T) {
+	const (
+		tooLong = `{"format": {"duration": "60"}, "streams": [{"codec_type": "video", "codec_name": "hevc",
+			"width": 1920, "height": 1080, "pix_fmt": "yuv420p", "nb_read_packets": "1800"}]}`
+		unknownSoundLength = `{"streams": [
+			{"codec_type": "video", "width": 160, "height": 120, "pix_fmt": "yuv420p", "nb_read_packets": "30"},
+			{"codec_type": "audio", "sample_fmt": "fltp", "sample_rate": "48000", "channels": 2, "nb_read_packets": "47"}]}`
+	)
+	tests := []struct {
+		name      string
+		probe     string
+		options   models.DriveConversionRequest
+		wantError string // Empty if the video is converted
+	}{
+		{"too long", tooLong, models.DriveConversionRequest{ReverseVideo: true},
+			"This video is too long to reverse: it would need about 5.6 GB of memory and the limit is 1 GB."},
+		{"too long, but not reversed", tooLong, models.DriveConversionRequest{}, ""},
+		{"unknown length", "{}", models.DriveConversionRequest{ReverseVideo: true},
+			"This video cannot be reversed: its frames could not be counted."},
+		{"unknown length of the sound", unknownSoundLength, models.DriveConversionRequest{ReverseVideo: true},
+			"This video cannot be reversed: the length of its sound is unknown. It may work without the sound."},
+		{"unknown length of the sound, but no sound", unknownSoundLength, models.DriveConversionRequest{ReverseVideo: true, RemoveSound: true}, ""},
+	}
+
+	for _, tt := range tests {
+		tt.options.FileName, tt.options.TargetFormat = "clip.mov", "mp4"
+		for source, req := range convertRequests(t, tt.options) {
+			t.Run(tt.name+"/"+source, func(t *testing.T) {
+				live := startLiveAPI(t)
+				live.useFakeDrive(t, sendVideo)
+				live.tools.replace("ffprobe", "echo '"+tt.probe+"'")
+
+				status := live.waitForEnd(live.start(req))
+
+				assert.Equal(t, tt.wantError, status.Error)
+				assert.Equal(t, tt.wantError == "", live.tools.ranFor("ffmpeg", status.ID))
+				if tt.wantError != "" {
+					assert.Equal(t, "failed", status.State)
+					live.requireStoredFiles()
+				}
+				probeArgs, err := os.ReadFile(live.tools.runsFile("ffprobe"))
+				require.NoError(t, err)
+				assert.Equal(t, tt.options.ReverseVideo, strings.Contains(string(probeArgs), "-count_packets"))
+			})
+		}
+	}
+}

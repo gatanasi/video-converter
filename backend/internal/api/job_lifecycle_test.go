@@ -34,7 +34,7 @@ func installFakeTools(t *testing.T) *fakeTools {
 	t.Helper()
 	tools := &fakeTools{t: t, dir: t.TempDir()}
 	for name, action := range map[string]string{
-		"ffprobe":  "echo '{}'",
+		"ffprobe":  `echo '{"streams": [{"codec_type": "video", "width": 160, "height": 120, "pix_fmt": "yuv420p", "nb_read_packets": "30"}]}'`,
 		"ffmpeg":   `echo "converted video" > "$last"`,
 		"exiftool": ":",
 	} {
@@ -88,7 +88,7 @@ type liveAPI struct {
 func startLiveAPI(t *testing.T) *liveAPI {
 	t.Helper()
 	live := &liveAPI{handlerTestEnv: newHandlerTestEnv(t), t: t, mux: http.NewServeMux(), tools: installFakeTools(t)}
-	live.handler.Converter = conversion.NewVideoConverter(1, live.store)
+	live.handler.Converter = conversion.NewVideoConverter(1, live.handler.Config.ReverseMemoryLimit, live.store)
 	live.handler.SetupRoutes(live.mux)
 	live.handler.Converter.Start()
 	t.Cleanup(live.handler.Converter.Stop)

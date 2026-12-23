@@ -75,6 +75,9 @@ const (
 	// FFprobeTimeout is the timeout for ffprobe operations
 	FFprobeTimeout = 15 * time.Second
 
+	// FFprobeCountTimeout is the timeout for ffprobe if it has to read the whole file
+	FFprobeCountTimeout = 2 * time.Minute
+
 	// ProcessKillDelay is how long an interrupted ffmpeg or exiftool may take to exit before
 	// it is killed
 	ProcessKillDelay = 5 * time.Second
@@ -121,6 +124,10 @@ const (
 	// DefaultWorkerCount is how many conversions run at the same time by default. More of them
 	// need more memory, but are hardly faster, because they share the CPU cores.
 	DefaultWorkerCount = 2
+
+	// DefaultReverseMemoryLimitMB is how much memory the frames of a reversed video may need by
+	// default, in megabytes. This is enough for about 10 seconds in 1080p.
+	DefaultReverseMemoryLimitMB = 1024
 
 	// DefaultUploadsDir is the default directory for uploaded files
 	DefaultUploadsDir = "uploads"

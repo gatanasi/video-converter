@@ -83,7 +83,7 @@ func startServer(t *testing.T, handler http.Handler) *testServer {
 	require.NoError(t, os.Mkdir(conf.ConvertedDir, 0o755))
 
 	store := conversion.NewStore()
-	converter := conversion.NewVideoConverter(conf.WorkerCount, store)
+	converter := conversion.NewVideoConverter(conf.WorkerCount, conf.ReverseMemoryLimit, store)
 	if handler == nil {
 		mux := http.NewServeMux()
 		api.NewHandler(conf, converter, store).SetupRoutes(mux)

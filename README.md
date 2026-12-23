@@ -29,6 +29,8 @@ For a batch, select **Google Drive** (the triangular Drive icon on phones), past
 
 The list below the converter shows waiting, running and failed conversions. You can abort a conversion at any time, also while it waits for its turn. This deletes the unfinished video. If the page loses its connection, it catches up when the server is reachable again.
 
+**Reverse video** is for short clips, because all frames have to fit in memory. With the default settings, the limit is about 10 seconds in 1080p and 3 seconds in 4K, at 30 frames per second, and half as much for HDR videos. A longer video fails with a message that says how much memory it would need.
+
 Select **Google Drive** again to return to local uploads. Switching sources clears the current selection.
 
 ## Screenshots
@@ -109,6 +111,7 @@ Create a `.env` file with these settings:
 | `VERSION` | `latest` | Docker image version (e.g., `1.2.3`) |
 | `HOST_PORT` | `3000` | Port to expose on host machine |
 | `WORKER_COUNT` | `2` | Number of concurrent conversions. They share the CPU cores, so more of them mainly need more memory |
+| `REVERSE_MEMORY_LIMIT_MB` | `1024` | How much memory a video may need while it is reversed. [Longer videos are refused](DOCKER.md#memory-for-reversed-videos) |
 | `MAX_FILE_SIZE_MB` | `2000` | Maximum file size in MB. The page refuses larger files before uploading them |
 | `DEFAULT_DRIVE_FOLDER_ID` | - | Pre-fill a default Google Drive folder |
 

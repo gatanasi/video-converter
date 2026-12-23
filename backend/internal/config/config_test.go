@@ -48,3 +48,18 @@ func TestNew_WorkerCount(t *testing.T) {
 	}
 	assert.Equal(t, 2, constants.DefaultWorkerCount, "compose.yaml has the same default")
 }
+
+func TestNew_ReverseMemoryLimit(t *testing.T) {
+	t.Setenv("GOOGLE_DRIVE_API_KEY", "test-api-key")
+	for value, wantMB := range map[string]int64{
+		"":     1024, // compose.yaml has the same default
+		"1":    1,
+		"4096": 4096,
+		"0":    1024, // Not "no limit"
+		"-1":   1024,
+		"1G":   1024,
+	} {
+		t.Setenv("REVERSE_MEMORY_LIMIT_MB", value)
+		assert.Equal(t, wantMB<<20, New().ReverseMemoryLimit, "REVERSE_MEMORY_LIMIT_MB=%q", value)
+	}
+}
