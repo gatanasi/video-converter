@@ -17,26 +17,40 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func newUploadRequest(t *testing.T) *http.Request {
+// formPart is one part of an upload form. It is a file if it has a fileName.
+type formPart struct{ name, fileName, content string }
+
+func newFormRequest(t *testing.T, parts ...formPart) *http.Request {
 	t.Helper()
 	var body bytes.Buffer
-	writer := multipart.NewWriter(&body)
-
-	fileWriter, fileErr := writer.CreateFormFile("videoFile", "test-video.mov")
-	assert.NoError(t, fileErr)
-	_, writeErr := fileWriter.Write([]byte("fake video content"))
-	assert.NoError(t, writeErr)
-
-	assert.NoError(t, writer.WriteField("targetFormat", "mp4"))
-	assert.NoError(t, writer.WriteField("quality", "default"))
-	assert.NoError(t, writer.WriteField("reverseVideo", "false"))
-	assert.NoError(t, writer.WriteField("removeSound", "false"))
-
-	assert.NoError(t, writer.Close())
+	form := multipart.NewWriter(&body)
+	for _, part := range parts {
+		create := func() (io.Writer, error) { return form.CreateFormField(part.name) }
+		if part.fileName != "" {
+			create = func() (io.Writer, error) { return form.CreateFormFile(part.name, part.fileName) }
+		}
+		w, err := create()
+		require.NoError(t, err)
+		_, err = io.WriteString(w, part.content)
+		require.NoError(t, err)
+	}
+	require.NoError(t, form.Close())
 
 	req := httptest.NewRequest(http.MethodPost, RouteConvertUpload, &body)
-	req.Header.Set("Content-Type", writer.FormDataContentType())
+	req.Header.Set("Content-Type", form.FormDataContentType())
 	return req
+}
+
+// newUploadRequest is what the frontend sends: the video first, then the options.
+func newUploadRequest(t *testing.T) *http.Request {
+	t.Helper()
+	return newFormRequest(t,
+		formPart{"videoFile", "test-video.mov", "fake video content"},
+		formPart{name: "targetFormat", content: "mp4"},
+		formPart{name: "quality", content: "default"},
+		formPart{name: "reverseVideo", content: "false"},
+		formPart{name: "removeSound", content: "false"},
+	)
 }
 
 func TestUploadConvertHandler(t *testing.T) {
