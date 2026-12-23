@@ -53,38 +53,6 @@ func TestResolveQualitySetting_InvalidSettings(t *testing.T) {
 	}
 }
 
-func TestIsValidQualityName_ValidNames(t *testing.T) {
-	validNames := []string{"default", "high", "fast", "DEFAULT", "HIGH", "FAST"}
-	for _, name := range validNames {
-		t.Run(name, func(t *testing.T) {
-			assert.True(t, IsValidQualityName(name))
-		})
-	}
-}
-
-func TestIsValidQualityName_InvalidNames(t *testing.T) {
-	invalidNames := []string{"", "invalid", "extreme", "ultra", "low", "medium", "123"}
-	for _, name := range invalidNames {
-		t.Run(name, func(t *testing.T) {
-			assert.False(t, IsValidQualityName(name))
-		})
-	}
-}
-
-func TestAvailableQualitySettings(t *testing.T) {
-	available := AvailableQualitySettings()
-	assert.Len(t, available, 3)
-
-	// Check that all expected settings are present
-	names := make([]string, len(available))
-	for i, setting := range available {
-		names[i] = setting.Name
-	}
-	assert.Contains(t, names, "default")
-	assert.Contains(t, names, "high")
-	assert.Contains(t, names, "fast")
-}
-
 func TestQualitySettings_Properties(t *testing.T) {
 	tests := []struct {
 		name           string

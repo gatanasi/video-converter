@@ -1,6 +1,7 @@
 package conversion
 
 import (
+	"log"
 	"strings"
 
 	"github.com/gatanasi/video-converter/internal/models"
@@ -24,28 +25,14 @@ var qualitySettings = map[string]models.QualitySetting{
 	},
 }
 
-// ResolveQualitySetting normalizes the provided name and returns the matching encoder parameters.
-// Unknown values fall back to the default quality.
+// ResolveQualitySetting returns the encoder parameters of a quality option. An empty name means
+// the default quality, and so does an unknown one, which is logged.
 func ResolveQualitySetting(name string) models.QualitySetting {
-	key := strings.ToLower(strings.TrimSpace(name))
-	if setting, ok := qualitySettings[key]; ok {
+	if setting, ok := qualitySettings[strings.ToLower(strings.TrimSpace(name))]; ok {
 		return setting
 	}
-	return qualitySettings[models.DefaultQualityName]
-}
-
-// IsValidQualityName reports whether the provided name matches a configured quality option.
-func IsValidQualityName(name string) bool {
-	key := strings.ToLower(strings.TrimSpace(name))
-	_, ok := qualitySettings[key]
-	return ok
-}
-
-// AvailableQualitySettings returns the configured quality settings in a predictable order for presentation layers.
-func AvailableQualitySettings() []models.QualitySetting {
-	return []models.QualitySetting{
-		qualitySettings["default"],
-		qualitySettings["high"],
-		qualitySettings["fast"],
+	if name != "" {
+		log.Printf("WARN: Unknown quality %q requested, using '%s'", name, models.DefaultQualityName)
 	}
+	return qualitySettings[models.DefaultQualityName]
 }

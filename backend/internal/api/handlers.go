@@ -368,16 +368,12 @@ func (h *Handler) ConvertFromDriveHandler(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	validFormats := map[string]bool{"mov": true, "mp4": true}
-	if !validFormats[request.TargetFormat] {
+	if _, ok := conversion.MediaType(request.TargetFormat); !ok {
 		h.sendErrorResponse(w, "Invalid target format specified", http.StatusBadRequest)
 		return
 	}
 
 	qualitySetting := conversion.ResolveQualitySetting(request.Quality)
-	if request.Quality != "" && !conversion.IsValidQualityName(request.Quality) {
-		log.Printf("WARN: Unknown quality '%s' requested, defaulting to '%s'", request.Quality, qualitySetting.Name)
-	}
 
 	sanitizedBaseName := filestore.SanitizeFilename(request.FileName)
 	if sanitizedBaseName == "" {
@@ -491,8 +487,7 @@ func (h *Handler) UploadConvertHandler(w http.ResponseWriter, r *http.Request) {
 		h.sendErrorResponse(w, "Missing required field: targetFormat", http.StatusBadRequest)
 		return
 	}
-	validFormats := map[string]bool{"mov": true, "mp4": true}
-	if !validFormats[targetFormat] {
+	if _, ok := conversion.MediaType(targetFormat); !ok {
 		h.sendErrorResponse(w, "Invalid target format specified", http.StatusBadRequest)
 		return
 	}
@@ -500,9 +495,6 @@ func (h *Handler) UploadConvertHandler(w http.ResponseWriter, r *http.Request) {
 	reverseVideo := reverseVideoStr == "true"
 	removeSound := removeSoundStr == "true"
 	qualitySetting := conversion.ResolveQualitySetting(qualityStr)
-	if qualityStr != "" && !conversion.IsValidQualityName(qualityStr) {
-		log.Printf("WARN: Unknown quality '%s' requested via upload, defaulting to '%s'", qualityStr, qualitySetting.Name)
-	}
 
 	// --- Prepare file paths and job details ---
 	originalFileName := filepath.Base(handler.Filename)
@@ -645,13 +637,9 @@ func (h *Handler) DownloadHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=\"%s\"", filename))
-	contentType := "application/octet-stream"
-	ext := strings.ToLower(filepath.Ext(filename))
-	switch ext {
-	case ".mov":
-		contentType = "video/quicktime"
-	case ".mp4":
-		contentType = "video/mp4"
+	contentType, ok := conversion.MediaType(strings.ToLower(strings.TrimPrefix(filepath.Ext(filename), ".")))
+	if !ok {
+		contentType = "application/octet-stream"
 	}
 	w.Header().Set("Content-Type", contentType)
 	w.Header().Set("Content-Length", strconv.FormatInt(fileInfo.Size(), 10))

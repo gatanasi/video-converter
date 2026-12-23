@@ -296,6 +296,10 @@ func (c *VideoConverter) runFFmpeg(ctx context.Context, job Job, info mediaInfo,
 
 // ffmpegArgs returns the arguments that convert the input of a job to outputPath.
 func ffmpegArgs(job Job, info mediaInfo, outputPath string) ([]string, error) {
+	if _, ok := MediaType(job.TargetFormat); !ok {
+		return nil, fmt.Errorf("unsupported target format %q", job.TargetFormat)
+	}
+
 	// Determine optimal thread count (can be adjusted)
 	threadCount := max(runtime.NumCPU()-constants.ThreadCountReserve, constants.MinThreadCount)
 
@@ -324,21 +328,14 @@ func ffmpegArgs(job Job, info mediaInfo, outputPath string) ([]string, error) {
 		args = append(args, "-c:a", selectAudioCodec(info.AudioCodecs))
 	}
 
-	// Add format-specific arguments (consider making these configurable)
-	switch job.TargetFormat {
-	case "mov", "mp4":
-		args = append(args,
-			"-tag:v", "hvc1",
-			"-c:v", "libx265",
-			"-preset", job.Quality.Preset,
-			"-crf", strconv.Itoa(job.Quality.CRF),
-			"-movflags", "+faststart",
-		)
-	default:
-		return nil, fmt.Errorf("unsupported target format %q", job.TargetFormat)
-	}
-
-	return append(args, outputPath), nil
+	return append(args, // The same for all target formats
+		"-tag:v", "hvc1",
+		"-c:v", "libx265",
+		"-preset", job.Quality.Preset,
+		"-crf", strconv.Itoa(job.Quality.CRF),
+		"-movflags", "+faststart",
+		outputPath,
+	), nil
 }
 
 // copyMetadata copies the metadata of a job's input to the converted video at path. The video
