@@ -67,6 +67,10 @@ const (
 	// arriving. A user can select a whole Google Drive folder at once.
 	MaxQueuedJobs = 1000
 
+	// EndedJobRetention is how long the status of a job can still be read after the job has
+	// ended. A browser that lost its connection needs it to find out what happened.
+	EndedJobRetention = time.Hour
+
 	// FFprobeTimeout is the timeout for ffprobe operations
 	FFprobeTimeout = 15 * time.Second
 

@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gatanasi/video-converter/internal/conversion"
 	"github.com/gatanasi/video-converter/internal/models"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -142,5 +143,23 @@ for i in 1 2 3 4 5 6 7 8 9; do for j in 0 1 2 3 4 5 6 7 8 9; do echo "out_time_u
 	assert.Less(t, len(events), 20, "the backlog of progress was not merged")
 	for i, event := range events[1:] {
 		assert.GreaterOrEqual(t, event.Progress, events[i].Progress, "an older event came later")
+	}
+}
+
+func TestWriteStreamEvent(t *testing.T) {
+	status := conversion.Status{ID: "a", FileName: "clip.mp4", Format: "mp4", Quality: "high",
+		State: conversion.StateFailed, Error: "it broke"}
+
+	for name, tt := range map[string]struct {
+		event conversion.Event
+		want  string
+	}{
+		"status": {conversion.Event{Status: status}, `{"type":"status","conversionId":"a","status":{"id":"a",` +
+			`"fileName":"clip.mp4","state":"failed","progress":0,"complete":true,"error":"it broke","format":"mp4","quality":"high"}}`},
+		"removed": {conversion.Event{Status: status, Removed: true}, `{"type":"removed","conversionId":"a"}`},
+	} {
+		res := httptest.NewRecorder()
+		require.NoError(t, writeStreamEvent(res, res, tt.event))
+		assert.Equal(t, fmt.Sprintf("event: %s\ndata: %s\n\n", name, tt.want), res.Body.String())
 	}
 }

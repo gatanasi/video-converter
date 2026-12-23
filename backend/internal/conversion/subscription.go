@@ -4,7 +4,8 @@ import "slices"
 
 // Event tells a subscriber about a change of a job.
 type Event struct {
-	Status Status
+	Status  Status
+	Removed bool // The store has forgotten the job, some time after it ended
 }
 
 // Subscription delivers the changes of all jobs to one subscriber, in the order in which they
@@ -13,7 +14,7 @@ type Event struct {
 type Subscription struct {
 	store   *Store
 	ready   chan struct{} // Holds a value after pending was filled
-	pending []Event       // Not taken yet, at most one for each job; guarded by store.mu
+	pending []Event       // Not taken yet, oldest first; guarded by store.mu
 }
 
 // Subscribe creates a subscription that starts with the status of every active job. The caller
@@ -51,7 +52,7 @@ func (s *Subscription) Take() []Event {
 // add needs the caller to hold store.mu. That is what keeps the events of a job in order.
 func (s *Subscription) add(event Event) {
 	i := slices.IndexFunc(s.pending, func(pending Event) bool { return pending.Status.ID == event.Status.ID })
-	if i >= 0 {
+	if i >= 0 && !event.Removed {
 		s.pending[i] = event // Nothing is lost: a status contains everything about the job
 		return
 	}
