@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -62,83 +63,37 @@ func (h *Handler) SetupRoutes(mux *http.ServeMux) {
 	mux.HandleFunc(RouteDeleteFile, h.DeleteFileHandler)
 	mux.HandleFunc(RouteDownload, h.DownloadHandler)
 
-	// --- Static File Serving ---
-	staticDir := "static"
-	if _, err := os.Stat(staticDir); os.IsNotExist(err) {
-		log.Printf("WARN: Static file directory '%s' not found. Frontend assets will not be served.", staticDir)
-		// Handle root path minimally if static dir is missing
-		mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-			// Only handle exact root path if static dir is missing and it's not an API call
-			if r.URL.Path == "/" {
-				http.NotFound(w, r)
-			} else {
-				http.NotFound(w, r)
-			}
-		})
-		return
-	} else {
-		log.Printf("Serving static files and index.html from: %s", staticDir)
+	// The frontend has no client-side routes, so every path except "/" has to be a file
+	if _, err := os.Stat(staticDir); err != nil {
+		log.Printf("WARN: Frontend will not be served: %v", err)
 	}
-
-	// Serve static files and the main index.html using a single handler for non-API routes
-	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		// Basic check to prevent serving API/download routes via this handler
-		if strings.HasPrefix(r.URL.Path, "/api/") || strings.HasPrefix(r.URL.Path, "/download/") {
-			http.NotFound(w, r) // Let the more specific handlers deal with these
-			return
-		}
-
-		// Prevent path traversal
-		if strings.Contains(r.URL.Path, "..") {
-			http.Error(w, "Invalid path", http.StatusBadRequest)
-			return
-		}
-
-		// Determine the target file path relative to staticDir
-		requestedPath := r.URL.Path
-		if requestedPath == "/" {
-			requestedPath = "index.html" // Serve index.html for the root
-		} else {
-			// Remove leading slash for joining with staticDir
-			requestedPath = strings.TrimPrefix(requestedPath, "/")
-		}
-		filePath := filepath.Join(staticDir, requestedPath)
-
-		// Check if the file exists
-		fileInfo, err := os.Stat(filePath)
-		if err != nil {
-			if os.IsNotExist(err) {
-				// File doesn't exist, assume client-side routing and serve index.html
-				// Avoid logging for every potential client-side route
-				// log.Printf("Static file %s not found, serving index.html for client-side routing", filePath)
-				indexPath := filepath.Join(staticDir, "index.html")
-				http.ServeFile(w, r, indexPath)
-			} else {
-				// Other error (e.g., permission denied)
-				log.Printf("ERROR: Error accessing static file %s: %v", filePath, err)
-				http.Error(w, "Internal Server Error", http.StatusInternalServerError)
-			}
-			return
-		}
-
-		// Check if it's a directory
-		if fileInfo.IsDir() {
-			// Don't serve directories, serve index.html instead (or 404/403 if preferred)
-			indexPath := filepath.Join(staticDir, "index.html")
-			http.ServeFile(w, r, indexPath)
-			return
-		}
-
-		// File exists and is not a directory, serve it
-		// http.ServeFile automatically sets Content-Type based on extension
-		http.ServeFile(w, r, filePath)
+	mux.HandleFunc("/{$}", func(w http.ResponseWriter, r *http.Request) {
+		http.ServeFile(w, r, filepath.Join(staticDir, "index.html"))
 	})
+	mux.Handle("/", http.FileServer(filesOnly{staticDir}))
+}
+
+// staticDir holds the built frontend. It is relative to the working directory.
+const staticDir = "static"
+
+// filesOnly is an http.Dir without directories, which http.FileServer would list.
+type filesOnly struct{ http.Dir }
+
+func (d filesOnly) Open(name string) (http.File, error) {
+	file, err := d.Dir.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	if info, err := file.Stat(); err != nil || info.IsDir() {
+		_ = file.Close() // Nothing was written to it
+		return nil, fs.ErrNotExist
+	}
+	return file, nil
 }
 
 // ListDriveVideosHandler lists videos from a Google Drive folder.
 func (h *Handler) ListDriveVideosHandler(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		h.sendErrorResponse(w, "Method not allowed", http.StatusMethodNotAllowed)
+	if !h.allowMethods(w, r, http.MethodGet) {
 		return
 	}
 
@@ -210,8 +165,7 @@ func (h *Handler) startConversion(w http.ResponseWriter, job conversion.Job, fil
 
 // ConvertFromDriveHandler queues the conversion of a Google Drive file. A worker downloads it.
 func (h *Handler) ConvertFromDriveHandler(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		h.sendErrorResponse(w, "Method not allowed", http.StatusMethodNotAllowed)
+	if !h.allowMethods(w, r, http.MethodPost) {
 		return
 	}
 
@@ -249,8 +203,7 @@ func (h *Handler) ConvertFromDriveHandler(w http.ResponseWriter, r *http.Request
 
 // UploadConvertHandler saves an uploaded video and queues its conversion.
 func (h *Handler) UploadConvertHandler(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		h.sendErrorResponse(w, "Method not allowed", http.StatusMethodNotAllowed)
+	if !h.allowMethods(w, r, http.MethodPost) {
 		return
 	}
 
@@ -370,6 +323,10 @@ func (h *Handler) sendQueueError(w http.ResponseWriter, err error) {
 
 // StatusHandler returns the status of a conversion job.
 func (h *Handler) StatusHandler(w http.ResponseWriter, r *http.Request) {
+	if !h.allowMethods(w, r, http.MethodGet) {
+		return
+	}
+
 	id := strings.TrimPrefix(r.URL.Path, RouteConversionStatus)
 	if id == "" {
 		h.sendErrorResponse(w, "Conversion ID not specified", http.StatusBadRequest)
@@ -387,6 +344,10 @@ func (h *Handler) StatusHandler(w http.ResponseWriter, r *http.Request) {
 
 // DownloadHandler serves the converted file.
 func (h *Handler) DownloadHandler(w http.ResponseWriter, r *http.Request) {
+	if !h.allowMethods(w, r, http.MethodGet, http.MethodHead) {
+		return
+	}
+
 	filename := strings.TrimPrefix(r.URL.Path, RouteDownload)
 	path, err := h.convertedFile(filename)
 	if err != nil {
@@ -415,8 +376,7 @@ func (h *Handler) DownloadHandler(w http.ResponseWriter, r *http.Request) {
 
 // ListFilesHandler returns a list of available converted files.
 func (h *Handler) ListFilesHandler(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		h.sendErrorResponse(w, "Method not allowed", http.StatusMethodNotAllowed)
+	if !h.allowMethods(w, r, http.MethodGet) {
 		return
 	}
 
@@ -458,8 +418,7 @@ func (h *Handler) ListFilesHandler(w http.ResponseWriter, r *http.Request) {
 
 // DeleteFileHandler handles deleting a converted file.
 func (h *Handler) DeleteFileHandler(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodDelete {
-		h.sendErrorResponse(w, "Method not allowed", http.StatusMethodNotAllowed)
+	if !h.allowMethods(w, r, http.MethodDelete) {
 		return
 	}
 
@@ -485,12 +444,11 @@ func (h *Handler) DeleteFileHandler(w http.ResponseWriter, r *http.Request) {
 
 // AbortConversionHandler handles requests to abort a conversion job.
 func (h *Handler) AbortConversionHandler(w http.ResponseWriter, r *http.Request) {
-	id := strings.TrimPrefix(r.URL.Path, RouteConversionAbort)
-	if r.Method != http.MethodPost {
-		h.sendErrorResponse(w, "Method not allowed", http.StatusMethodNotAllowed)
+	if !h.allowMethods(w, r, http.MethodPost) {
 		return
 	}
 
+	id := strings.TrimPrefix(r.URL.Path, RouteConversionAbort)
 	if id == "" {
 		h.sendErrorResponse(w, "Missing conversion ID", http.StatusBadRequest)
 		return
@@ -516,8 +474,7 @@ func (h *Handler) AbortConversionHandler(w http.ResponseWriter, r *http.Request)
 
 // ActiveConversionsHandler returns the conversions that have not ended, oldest first.
 func (h *Handler) ActiveConversionsHandler(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		h.sendErrorResponse(w, "Method not allowed", http.StatusMethodNotAllowed)
+	if !h.allowMethods(w, r, http.MethodGet) {
 		return
 	}
 
@@ -530,8 +487,7 @@ func (h *Handler) ActiveConversionsHandler(w http.ResponseWriter, r *http.Reques
 
 // ActiveConversionsStreamHandler streams conversion updates to clients via Server-Sent Events (SSE).
 func (h *Handler) ActiveConversionsStreamHandler(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		h.sendErrorResponse(w, "Method not allowed", http.StatusMethodNotAllowed)
+	if !h.allowMethods(w, r, http.MethodGet) {
 		return
 	}
 
@@ -644,8 +600,7 @@ func statusResponse(status conversion.Status) models.ConversionStatusResponse {
 
 // ConfigHandler returns relevant configuration values to the client.
 func (h *Handler) ConfigHandler(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		h.sendErrorResponse(w, "Method not allowed", http.StatusMethodNotAllowed)
+	if !h.allowMethods(w, r, http.MethodGet) {
 		return
 	}
 
@@ -656,6 +611,16 @@ func (h *Handler) ConfigHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	h.sendJSONResponse(w, response, http.StatusOK)
+}
+
+// allowMethods returns true for a request with one of the given methods, and answers any other.
+func (h *Handler) allowMethods(w http.ResponseWriter, r *http.Request, methods ...string) bool {
+	if slices.Contains(methods, r.Method) {
+		return true
+	}
+	w.Header().Set("Allow", strings.Join(methods, ", "))
+	h.sendErrorResponse(w, "Method not allowed", http.StatusMethodNotAllowed)
+	return false
 }
 
 // sendJSONResponse sends a JSON response with appropriate headers.
