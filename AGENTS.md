@@ -142,8 +142,8 @@ If you change how something is used or configured:
     - **Key Libs**: `google/uuid`, `stretchr/testify` (tests).
     - **External Deps**: `ffmpeg`, `exiftool`.
 - **Frontend**: TypeScript (No Framework / Vanilla).
-    - **Build**: `esbuild`.
-    - **Key Libs**: None (minimal dependencies).
+    - **Build**: `esbuild` (scripts) and Tailwind CSS (styles).
+    - **Key Libs**: None at runtime; `vitest` (tests).
 - **Deployment**: Docker Compose.
 
 ### 4.2 Key Directories
@@ -168,15 +168,15 @@ If you change how something is used or configured:
   - Docker: `docker compose build` (or `docker build .`)
 - **Run (Dev)**:
   - Backend: `cd backend && go run ./cmd/server/main.go`
-  - Frontend: `pnpm --filter ./frontend exec npx serve dist` (after build)
+  - Frontend: build it, then open the backend at `http://localhost:3000`. The page only talks to the server that it came from, so a separate static server does not work. `CONTRIBUTING.md` describes the link `backend/static` that this needs.
   - Full Stack: `docker compose up`
 - **Test**:
   - Backend: `cd backend && go test -v ./...`
-  - Frontend: *No unit tests configured currently.*
+  - Frontend: `pnpm --filter ./frontend run test` (type check and `vitest`)
   - Smoke/E2E: `pnpm test:smoke` (requires Docker/Environment setup)
 - **Lint**:
   - Backend: `golangci-lint run` (inside `backend/`)
-  - Frontend: `pnpm --filter ./frontend run lint`
+  - Frontend: no linter. `pnpm --filter ./frontend run typecheck` checks the types.
 - **Format**:
   - Go: `gofmt -w .`
 
