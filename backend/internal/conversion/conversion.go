@@ -2,7 +2,6 @@
 package conversion
 
 import (
-	"bufio"
 	"context" // Import context package
 	"encoding/json"
 	"errors"
@@ -223,7 +222,6 @@ func (c *VideoConverter) claimOutputPath(path string) (release func(), ok bool) 
 
 // convertVideo performs the actual video conversion using FFmpeg.
 func (c *VideoConverter) convertVideo(job models.ConversionJob) {
-	status := job.Status // Use the status pointer from the job
 	inputPath := job.UploadedFilePath
 	outputPath := job.OutputFilePath
 	conversionID := job.ConversionID
@@ -243,9 +241,6 @@ func (c *VideoConverter) convertVideo(job models.ConversionJob) {
 			log.Printf("WARN [job %s]: ffprobe reported no valid duration. Progress estimation will be inaccurate.", conversionID)
 		}
 	}
-	status.DurationSeconds = info.DurationSeconds
-	// Update status in store immediately with duration info
-	c.store.SetStatus(conversionID, status)
 	// --- End Probe Input ---
 
 	// Ensure output directory exists
@@ -340,20 +335,12 @@ func (c *VideoConverter) convertVideo(job models.ConversionJob) {
 	c.store.RegisterActiveCmd(conversionID, cmd)
 	defer c.store.UnregisterActiveCmd(conversionID)
 
-	stderrPipe, err := cmd.StderrPipe()
-	if err != nil {
-		errMsg := fmt.Sprintf("Failed to create stderr pipe: %v", err)
-		log.Printf("ERROR [job %s]: %s", conversionID, errMsg)
-		c.store.UpdateStatusWithError(conversionID, errMsg)
-		return
-	}
-	stdoutPipe, err := cmd.StdoutPipe() // For progress
-	if err != nil {
-		errMsg := fmt.Sprintf("Failed to create stdout pipe: %v", err)
-		log.Printf("ERROR [job %s]: %s", conversionID, errMsg)
-		c.store.UpdateStatusWithError(conversionID, errMsg)
-		return
-	}
+	// With plain writers instead of pipes, Wait returns only after everything is read.
+	var errorTail tailWriter
+	cmd.Stdout = &lineWriter{handle: c.progressHandler(conversionID, info.DurationSeconds)}
+	cmd.Stderr = io.MultiWriter(&errorTail, &lineWriter{handle: func(line string) {
+		log.Printf("FFmpeg stderr [%s]: %s", conversionID, line)
+	}})
 
 	if err := cmd.Start(); err != nil {
 		errMsg := fmt.Sprintf("Failed to start FFmpeg: %v", err)
@@ -361,39 +348,8 @@ func (c *VideoConverter) convertVideo(job models.ConversionJob) {
 		c.store.UpdateStatusWithError(conversionID, errMsg)
 		return
 	}
+	err := cmd.Wait()
 
-	// Read stderr and stdout concurrently
-	var wg sync.WaitGroup
-	var ffmpegErrOutput strings.Builder
-	wg.Add(2)
-
-	// Goroutine to read stderr (FFmpeg logs/errors)
-	go func() {
-		defer wg.Done()
-		scanner := bufio.NewScanner(stderrPipe)
-		for scanner.Scan() {
-			line := scanner.Text()
-			// Log FFmpeg output for debugging
-			log.Printf("FFmpeg stderr [%s]: %s", conversionID, line)
-			ffmpegErrOutput.WriteString(line + "\n") // Capture for error reporting
-		}
-	}()
-
-	// Goroutine to read stdout (FFmpeg progress)
-	go func() {
-		defer wg.Done()
-		// Pass the original status pointer, which includes the duration if found.
-		// processFFmpegProgress needs a pointer to potentially read DurationSeconds.
-		c.processFFmpegProgress(stdoutPipe, conversionID, status)
-	}()
-
-	// Wait for FFmpeg command to complete
-	err = cmd.Wait()
-
-	// Wait for stderr/stdout reading goroutines to finish
-	wg.Wait()
-
-	// Check FFmpeg exit code *after* reading pipes
 	if err != nil {
 		if c.ctx.Err() != nil {
 			// Stop interrupted FFmpeg, so the output is incomplete. The worker discards the job.
@@ -427,10 +383,10 @@ func (c *VideoConverter) convertVideo(job models.ConversionJob) {
 		if !isAbortError && !isKilledError {
 			// Genuine FFmpeg execution error
 			errMsg := fmt.Sprintf("FFmpeg execution failed: %v", err)
-			log.Printf("ERROR [job %s]: %s\nFFmpeg Output:\n%s", conversionID, errMsg, ffmpegErrOutput.String())
+			log.Printf("ERROR [job %s]: %s\nFFmpeg Output:\n%s", conversionID, errMsg, errorTail.String())
 			// Update status only if it wasn't already marked by abort
 			if currentStatus.Error == "" { // Avoid overwriting specific abort message
-				c.store.UpdateStatusWithError(conversionID, errMsg+": "+ffmpegErrOutput.String())
+				c.store.UpdateStatusWithError(conversionID, errMsg+": "+errorTail.String())
 			}
 		} else if !isAbortError {
 			// If it was killed but not via our specific abort message, log it.
@@ -508,64 +464,28 @@ func (c *VideoConverter) convertVideo(job models.ConversionJob) {
 	}
 }
 
-// processFFmpegProgress parses FFmpeg progress output from stdout.
-// It now uses the duration stored in the status for more accurate calculation.
-func (c *VideoConverter) processFFmpegProgress(stdout io.ReadCloser, conversionID string, status *models.ConversionStatus) {
-	defer func() {
-		if err := stdout.Close(); err != nil {
-			log.Printf("WARN [job %s]: Error closing FFmpeg stdout pipe: %v", conversionID, err)
-		}
-	}()
-	scanner := bufio.NewScanner(stdout)
-	var lastProgressUpdate time.Time
-	// Check duration directly from the passed status pointer
-	hasDuration := status != nil && status.DurationSeconds > 0
+// progressHandler returns a function that reads the lines of ffmpeg's "-progress" output and
+// updates the progress of a job. Without a duration, the progress only shows that ffmpeg is
+// still working.
+func (c *VideoConverter) progressHandler(conversionID string, durationSeconds float64) func(line string) {
+	var estimate float64
+	var lastEstimate time.Time
 
-	for scanner.Scan() {
-		line := scanner.Text()
-		parts := strings.SplitN(strings.TrimSpace(line), "=", 2)
-		if len(parts) != 2 {
-			continue
+	return func(line string) {
+		key, value, _ := strings.Cut(strings.TrimSpace(line), "=")
+		if key != "out_time_us" {
+			return
 		}
-		key := strings.TrimSpace(parts[0])
-		value := strings.TrimSpace(parts[1])
 
-		if hasDuration && key == "out_time_us" {
-			outTimeUs, err := strconv.ParseFloat(value, 64)
-			// Ensure status pointer is not nil before accessing DurationSeconds
-			if err == nil && outTimeUs >= 0 && status != nil {
-				outTimeSec := outTimeUs / 1_000_000.0
-				progress := (outTimeSec / status.DurationSeconds) * 100.0
-				// Update progress using the calculated percentage
-				c.store.SetProgressPercentage(conversionID, progress)
-				lastProgressUpdate = time.Now() // Update timestamp even for accurate progress
+		if durationSeconds > 0 {
+			// ffmpeg writes "N/A" until it has encoded the first frame
+			if outTimeUs, err := strconv.ParseFloat(strings.TrimSpace(value), 64); err == nil && outTimeUs >= 0 {
+				c.store.SetProgressPercentage(conversionID, outTimeUs/1_000_000/durationSeconds*100)
 			}
-		} else if !hasDuration && (key == "out_time_us" || key == "frame") {
-			// Fallback: Increment progress periodically if duration is unknown
-			if time.Since(lastProgressUpdate) > constants.ProgressUpdateThrottle {
-				// Fetch current progress to increment it
-				// Handle the 'exists' boolean correctly
-				currentStatus, exists := c.store.GetStatus(conversionID)
-				if exists {
-					newProgress := currentStatus.Progress + constants.ProgressIncrementStep // Simple increment
-					c.store.SetProgressPercentage(conversionID, newProgress)
-					lastProgressUpdate = time.Now() // Corrected typo: Now() instead of now()
-				} else {
-					// Log if status is unexpectedly missing during fallback progress update
-					log.Printf("WARN [job %s]: Status not found during fallback progress update.", conversionID)
-					// Optionally break or return if this indicates a problem
-				}
-			}
-		} else if key == "progress" && value == "end" {
-			log.Printf("FFmpeg progress stream ended for job %s", conversionID)
-			// Optionally set progress to 99% here if using duration,
-			// but UpdateStatusOnSuccess handles the final 100%
-			// c.store.SetProgressPercentage(conversionID, 99.0)
-			return // Stop processing progress stream
+		} else if time.Since(lastEstimate) > constants.ProgressUpdateThrottle {
+			estimate += constants.ProgressIncrementStep
+			lastEstimate = time.Now()
+			c.store.SetProgressPercentage(conversionID, estimate)
 		}
-	}
-
-	if err := scanner.Err(); err != nil && err != io.EOF {
-		log.Printf("Error reading FFmpeg progress for job %s: %v", conversionID, err)
 	}
 }
