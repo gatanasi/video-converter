@@ -32,7 +32,7 @@ type Store struct {
 	stopped bool
 	created int // Number of jobs so far
 
-	subscribers map[chan Event]struct{}
+	subscriptions map[*Subscription]struct{}
 }
 
 type job struct {
@@ -44,14 +44,9 @@ type job struct {
 	cancel   context.CancelFunc // Interrupts the worker that has the job; nil while it is queued
 }
 
-// Event tells a subscriber about a change of a job.
-type Event struct {
-	Status Status
-}
-
 // NewStore creates an empty store.
 func NewStore() *Store {
-	s := &Store{jobs: make(map[string]*job), subscribers: make(map[chan Event]struct{})}
+	s := &Store{jobs: make(map[string]*job), subscriptions: make(map[*Subscription]struct{})}
 	s.wake = sync.NewCond(&s.mu)
 	return s
 }
@@ -264,30 +259,7 @@ func (j *job) status() Status {
 }
 
 func (s *Store) publish(j *job) {
-	for ch := range s.subscribers {
-		select {
-		case ch <- Event{Status: j.status()}:
-		default:
-			// Drop event if subscriber is slow to avoid blocking the store.
-		}
-	}
-}
-
-// Subscribe registers a new listener for store events.
-func (s *Store) Subscribe() chan Event {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	ch := make(chan Event, constants.SSESubscriberBufferSize)
-	s.subscribers[ch] = struct{}{}
-	return ch
-}
-
-// Unsubscribe removes a listener and closes its channel.
-func (s *Store) Unsubscribe(ch chan Event) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if _, ok := s.subscribers[ch]; ok {
-		delete(s.subscribers, ch)
-		close(ch)
+	for subscription := range s.subscriptions {
+		subscription.add(Event{Status: j.status()})
 	}
 }

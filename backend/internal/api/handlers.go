@@ -792,36 +792,28 @@ func (h *Handler) ActiveConversionsStreamHandler(w http.ResponseWriter, r *http.
 		return
 	}
 
-	events := h.Store.Subscribe()
-	defer h.Store.Unsubscribe(events)
-
-	ctx := r.Context()
-
-	for _, status := range h.Store.Active() {
-		if err := writeStatusEvent(w, flusher, status); err != nil {
-			log.Printf("WARN: Failed to send initial SSE status for %s: %v", status.ID, err)
-			return
-		}
-	}
+	subscription := h.Store.Subscribe() // Starts with the active conversions
+	defer subscription.Close()
 
 	heartbeat := time.NewTicker(constants.SSEHeartbeatInterval)
 	defer heartbeat.Stop()
 
-	for {
+	for open := true; open; {
 		select {
-		case <-ctx.Done():
-			return
-		case event, ok := <-events:
-			if !ok {
-				return
-			}
-			if err := writeStatusEvent(w, flusher, event.Status); err != nil {
-				log.Printf("WARN: SSE send error for conversion %s: %v", event.Status.ID, err)
-				return
-			}
+		case <-subscription.Ready():
 		case <-heartbeat.C:
 			if err := writeSSEHeartbeat(w, flusher); err != nil {
 				log.Printf("WARN: SSE heartbeat failed: %v", err)
+				return
+			}
+		case <-r.Context().Done():
+			// If the server is shutting down, the client still has to learn how its jobs ended.
+			open = false
+		}
+
+		for _, event := range subscription.Take() {
+			if err := writeStatusEvent(w, flusher, event.Status); err != nil {
+				log.Printf("WARN: SSE send error for conversion %s: %v", event.Status.ID, err)
 				return
 			}
 		}
