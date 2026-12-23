@@ -1,11 +1,10 @@
 /**
  * Defines shared TypeScript types and interfaces for the frontend application.
  */
-export type ConversionQuality = 'default' | 'high' | 'fast';
-
 export interface ConversionOptions {
+    // The choices are in index.html. The server checks them.
     targetFormat: string;
-    quality: ConversionQuality;
+    quality: string;
     reverseVideo: boolean;
     removeSound: boolean;
 }
@@ -32,7 +31,7 @@ export interface ConversionStatus {
     progress: number;
     error?: string;
     format: string;
-    quality?: ConversionQuality;
+    quality?: string;
     downloadUrl?: string;
     fileName?: string;
 }

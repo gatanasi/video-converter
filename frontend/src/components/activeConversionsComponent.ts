@@ -1,6 +1,6 @@
 import { showMessage, createProgressItem, getErrorMessage, setLiveText } from '../utils/utils.js';
 import apiService from '../api/apiService.js';
-import { ConversionState, ConversionStatus, ActiveConversionsContainer, ConversionQuality } from '../types';
+import { ConversionState, ConversionStatus, ActiveConversionsContainer } from '../types';
 
 const POLL_INTERVAL = 2000;
 const REMOVAL_DELAY = 10000; // Delay before removing completed items (ms)
@@ -212,7 +212,7 @@ export class ActiveConversionsComponent {
         const lastDotIndex = fileName.lastIndexOf('.');
         const nameWithoutExtension = lastDotIndex === -1 ? fileName : fileName.substring(0, lastDotIndex);
 
-        const qualitySuffix = status.quality ? ` · ${this.formatQualityLabel(status.quality)}` : '';
+        const qualitySuffix = status.quality ? ` · ${status.quality[0].toUpperCase()}${status.quality.slice(1)} Quality` : '';
         const element = createProgressItem(`${nameWithoutExtension} → ${status.format.toUpperCase()}${qualitySuffix}`);
         element.dataset.id = status.id;
 
@@ -243,17 +243,6 @@ export class ActiveConversionsComponent {
         link.textContent = 'Download';
         link.setAttribute('download', status.fileName ?? '');
         element.appendChild(link);
-    }
-
-    private formatQualityLabel(quality: ConversionQuality): string {
-        switch (quality) {
-            case 'high':
-                return 'High Quality';
-            case 'fast':
-                return 'Fast Quality';
-            default:
-                return 'Default Quality';
-        }
     }
 
     /** Only asks the server. The row changes when the new state arrives. */

@@ -78,7 +78,7 @@ describe('ActiveConversionsComponent (SSE mode)', () => {
         expect(container.classList.contains('hidden')).toBe(false);
         const item = container.querySelector<HTMLElement>('.multi-progress-item')!;
         expect(item.dataset.id).toBe('conv-1');
-        expect(item.querySelector('.multi-progress-label')?.textContent).toContain('movie → MP4');
+        expect(item.querySelector('.multi-progress-label')?.textContent).toBe('movie → MP4 · Default Quality');
         expect(item.querySelector('.multi-progress-percent')?.textContent).toBe('40%');
         expect(item.querySelector('.abort-button')).not.toBeNull();
     });
