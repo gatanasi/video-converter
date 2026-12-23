@@ -3,10 +3,12 @@ package api
 import (
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -52,6 +54,28 @@ func (f *fakeTools) replace(name, script string) {
 
 func (f *fakeTools) holdFile(name string) string { return filepath.Join(f.dir, name+".hold") }
 func (f *fakeTools) runsFile(name string) string { return filepath.Join(f.dir, name+".runs") }
+
+func (f *fakeTools) hold(name string) {
+	f.t.Helper()
+	require.NoError(f.t, os.WriteFile(f.holdFile(name), nil, 0o600))
+}
+
+func (f *fakeTools) release(name string) {
+	f.t.Helper()
+	require.NoError(f.t, os.Remove(f.holdFile(name)))
+}
+
+// ranFor reports whether a tool was started for a job. Input paths contain the job's ID.
+func (f *fakeTools) ranFor(name, id string) bool {
+	runs, _ := os.ReadFile(f.runsFile(name))
+	return strings.Contains(string(runs), id)
+}
+
+func (f *fakeTools) waitUntilRunning(name, id string) {
+	f.t.Helper()
+	require.Eventually(f.t, func() bool { return f.ranFor(name, id) }, waitLimit, time.Millisecond,
+		"%s never started for job %s", name, id)
+}
 
 // liveAPI is the whole API with one running worker.
 type liveAPI struct {
@@ -125,6 +149,125 @@ func (a *liveAPI) waitForEnd(id string) models.ConversionStatusResponse {
 	a.t.Helper()
 	require.Eventually(a.t, func() bool { return a.status(id).Complete }, waitLimit, time.Millisecond, "job %s never ended", id)
 	return a.status(id)
+}
+
+func (a *liveAPI) waitForSuccess(id string) models.ConversionStatusResponse {
+	a.t.Helper()
+	status := a.waitForEnd(id)
+	require.Empty(a.t, status.Error)
+	return status
+}
+
+func (a *liveAPI) listedFiles() []string {
+	a.t.Helper()
+	names := []string{}
+	for _, file := range getJSON[[]models.FileInfo](a, RouteListFiles) {
+		names = append(names, file.Name)
+	}
+	return names
+}
+
+// storedFiles returns the names of all files on disk, at any depth.
+func (a *liveAPI) storedFiles() []string {
+	names := []string{}
+	for _, dir := range []string{a.uploadsDir, a.convertedDir} {
+		// Errors are entries that a worker removed during the walk.
+		_ = filepath.WalkDir(dir, func(_ string, entry fs.DirEntry, err error) error {
+			if err == nil && !entry.IsDir() {
+				names = append(names, entry.Name())
+			}
+			return nil
+		})
+	}
+	return names
+}
+
+func (a *liveAPI) requireStoredFiles(want ...string) {
+	a.t.Helper()
+	require.Eventually(a.t, func() bool {
+		return assert.ObjectsAreEqual(append([]string{}, want...), a.storedFiles())
+	}, waitLimit, time.Millisecond, "unexpected files on disk")
+}
+
+// holdJobIn uploads a video and waits until its job is inside a tool, which is held.
+func holdJobIn(a *liveAPI, tool string) (id string, release func()) {
+	a.t.Helper()
+	a.tools.hold(tool)
+	id = a.upload()
+	a.tools.waitUntilRunning(tool, id)
+	return id, func() { a.tools.release(tool) }
+}
+
+func TestOutputAppearsOnlyWhenComplete(t *testing.T) {
+	live := startLiveAPI(t)
+
+	assertHidden := func(tool, id string) {
+		t.Helper()
+		name := live.status(id).FileName
+		assert.Empty(t, live.listedFiles(), "listed while %s runs", tool)
+		assert.Equal(t, http.StatusNotFound, live.request(http.MethodGet, RouteDownload+name).Code, "downloadable while %s runs", tool)
+		live.request(http.MethodDelete, RouteDeleteFile+name) // Must not reach the unfinished file
+	}
+
+	live.tools.hold("exiftool")
+	id, release := holdJobIn(live, "ffmpeg")
+	assertHidden("ffmpeg", id)
+	release()
+	live.tools.waitUntilRunning("exiftool", id)
+	assertHidden("exiftool", id)
+	live.tools.release("exiftool")
+
+	status := live.waitForSuccess(id)
+	assert.Equal(t, []string{status.FileName}, live.listedFiles())
+	res := live.request(http.MethodGet, status.DownloadURL)
+	assert.Equal(t, http.StatusOK, res.Code)
+	assert.Equal(t, "converted video\n", res.Body.String())
+	live.requireStoredFiles(status.FileName)
+}
+
+// Every way to fail leaves no file behind.
+func TestFailedJobLeavesNoFiles(t *testing.T) {
+	tests := []struct {
+		name      string
+		prepare   func(t *testing.T, a *liveAPI)
+		wantError string
+	}{
+		{"ffmpeg cannot start", func(t *testing.T, a *liveAPI) {
+			t.Setenv("PATH", t.TempDir())
+		}, "Failed to start FFmpeg"},
+		{"ffmpeg fails", func(_ *testing.T, a *liveAPI) {
+			a.tools.replace("ffmpeg", `echo partial > "$last"; echo "bad input" >&2; exit 1`)
+		}, "bad input"},
+		{"ffmpeg writes an empty file", func(_ *testing.T, a *liveAPI) {
+			a.tools.replace("ffmpeg", `: > "$last"`)
+		}, "empty"},
+		{"ffmpeg writes no file", func(_ *testing.T, a *liveAPI) {
+			a.tools.replace("ffmpeg", ":")
+		}, "output file"},
+		{"the output directory cannot be created", func(t *testing.T, a *liveAPI) {
+			require.NoError(t, os.Remove(a.convertedDir))
+			require.NoError(t, os.WriteFile(a.convertedDir, nil, 0o600))
+			t.Cleanup(func() { _ = os.Remove(a.convertedDir) })
+		}, "output directory"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			live := startLiveAPI(t)
+			tt.prepare(t, live)
+
+			status := live.waitForEnd(live.upload())
+
+			assert.Contains(t, status.Error, tt.wantError)
+			require.Eventually(t, func() bool {
+				inputs, err := os.ReadDir(live.uploadsDir)
+				return err == nil && len(inputs) == 0
+			}, waitLimit, time.Millisecond, "the input was not removed")
+			if info, err := os.Stat(live.convertedDir); err == nil && info.IsDir() {
+				live.requireStoredFiles()
+			}
+		})
+	}
 }
 
 // ffmpeg's last lines say what went wrong. A very long line before them must not hide them,

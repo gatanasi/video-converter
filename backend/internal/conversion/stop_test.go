@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gatanasi/video-converter/internal/models"
+	"github.com/gatanasi/video-converter/internal/constants"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -24,17 +24,17 @@ func putInPath(t *testing.T, name, script string) {
 
 // queueTestJob queues a job the way the handlers do: its status is stored first.
 func queueTestJob(converter *VideoConverter, id, input, output string) error {
-	status := &models.ConversionStatus{Format: "mp4", OutputPath: output}
-	converter.store.SetStatus(id, status)
-	return converter.QueueJob(models.ConversionJob{
-		ConversionID:     id,
-		TargetFormat:     "mp4",
-		VideoPreset:      "ultrafast",
-		VideoCRF:         28,
-		UploadedFilePath: input,
-		OutputFilePath:   output,
-		Status:           status,
-	})
+	job := newTestJob(id, input, output)
+	converter.store.SetStatus(id, job.Status)
+	return converter.QueueJob(job)
+}
+
+// waitForWorkInProgress waits until ffmpeg has created its output file.
+func waitForWorkInProgress(t *testing.T, convertedDir string) {
+	t.Helper()
+	require.Eventually(t, func() bool {
+		return len(filesUnder(t, filepath.Join(convertedDir, constants.TempDirName))) > 0
+	}, 10*time.Second, 5*time.Millisecond, "ffmpeg never started")
 }
 
 func requireStopWithin(t *testing.T, converter *VideoConverter, limit time.Duration) {
@@ -64,7 +64,6 @@ func TestStop_InterruptsRunningAndQueuedJobs(t *testing.T) {
 	dir := t.TempDir()
 	runningInput := makeClip(t, dir, "running.mkv", "")
 	queuedInput := makeClip(t, dir, "queued.mkv", "")
-	runningOutput := filepath.Join(dir, "running.mp4")
 
 	// The real ffmpeg, reading the clip in an endless loop at normal playback speed.
 	ffmpeg, err := exec.LookPath("ffmpeg")
@@ -74,20 +73,15 @@ func TestStop_InterruptsRunningAndQueuedJobs(t *testing.T) {
 	store := NewStore()
 	converter := NewVideoConverter(1, store)
 	converter.Start()
-	require.NoError(t, queueTestJob(converter, "running", runningInput, runningOutput))
+	require.NoError(t, queueTestJob(converter, "running", runningInput, filepath.Join(dir, "running.mp4")))
 	require.NoError(t, queueTestJob(converter, "queued", queuedInput, filepath.Join(dir, "queued.mp4")))
-	require.Eventually(t, func() bool {
-		_, err := os.Stat(runningOutput)
-		return err == nil
-	}, 10*time.Second, 5*time.Millisecond, "ffmpeg never started")
+	waitForWorkInProgress(t, dir)
 
 	requireStopWithin(t, converter, converter.killDelay) // So SIGTERM was enough
 
 	assertInterrupted(t, store, "running")
 	assertInterrupted(t, store, "queued")
-	leftovers, err := os.ReadDir(dir)
-	require.NoError(t, err)
-	assert.Empty(t, leftovers)
+	assert.Empty(t, filesUnder(t, dir))
 }
 
 func TestStop_KillsFFmpegThatIgnoresSIGTERM(t *testing.T) {
@@ -105,16 +99,12 @@ exec sleep 60`)
 	converter.killDelay = 50 * time.Millisecond
 	converter.Start()
 	require.NoError(t, queueTestJob(converter, "stubborn", input, output))
-	require.Eventually(t, func() bool {
-		_, err := os.Stat(output)
-		return err == nil
-	}, 10*time.Second, 5*time.Millisecond, "ffmpeg never started")
+	waitForWorkInProgress(t, dir)
 
 	requireStopWithin(t, converter, 5*time.Second)
 
 	assertInterrupted(t, store, "stubborn")
-	assert.NoFileExists(t, output)
-	assert.NoFileExists(t, input)
+	assert.Empty(t, filesUnder(t, dir))
 }
 
 // Once ffmpeg is done the video is complete, so stopping while exiftool copies the metadata
@@ -146,8 +136,7 @@ while :; do sleep 0.02; done`, exiftoolStarted))
 	require.True(t, ok)
 	assert.True(t, status.Complete)
 	assert.Empty(t, status.Error)
-	assert.FileExists(t, output)
-	assert.NoFileExists(t, input)
+	assert.Equal(t, []string{"out.mp4"}, filesUnder(t, dir))
 }
 
 // Stopping must not touch a file that was already at the job's output path.

@@ -1,0 +1,91 @@
+package conversion
+
+import (
+	"io/fs"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/gatanasi/video-converter/internal/constants"
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// filesUnder returns the paths of all files in dir, at any depth, relative to dir.
+func filesUnder(t *testing.T, dir string) []string {
+	t.Helper()
+	files := []string{}
+	// Errors are entries that a worker removed during the walk.
+	_ = filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
+		if err == nil && !entry.IsDir() {
+			name, err := filepath.Rel(dir, path)
+			require.NoError(t, err)
+			files = append(files, name)
+		}
+		return nil
+	})
+	return files
+}
+
+func assertFileContent(t *testing.T, want, path string) {
+	t.Helper()
+	content, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, want, string(content))
+}
+
+func TestPublishFile(t *testing.T) {
+	for name, publish := range map[string]func(tempPath, path string) error{
+		"by link": publishFile,
+		"by move": moveFile, // Used where hard links do not work
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			temp, path := filepath.Join(dir, "temp"), filepath.Join(dir, "out.mp4")
+			require.NoError(t, os.WriteFile(temp, []byte("new"), 0o600))
+
+			require.NoError(t, publish(temp, path))
+			assertFileContent(t, "new", path)
+
+			require.NoError(t, os.WriteFile(temp+"2", []byte("newer"), 0o600))
+			assert.ErrorIs(t, publish(temp+"2", path), fs.ErrExist)
+			assertFileContent(t, "new", path)
+			assertFileContent(t, "newer", temp+"2")
+
+			assert.Error(t, publish(filepath.Join(dir, "missing"), filepath.Join(dir, "other.mp4")))
+			assert.NoFileExists(t, filepath.Join(dir, "other.mp4"), "the reserved name was not given back")
+		})
+	}
+}
+
+func TestRemoveLeftovers(t *testing.T) {
+	uploads, converted := t.TempDir(), t.TempDir()
+	write := func(path string) {
+		t.Helper()
+		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+		require.NoError(t, os.WriteFile(path, []byte("content"), 0o600))
+	}
+	id := uuid.NewString()
+	write(filepath.Join(uploads, InputFileName(id, "clip.mov")))
+	write(filepath.Join(uploads, "holiday.mov"))
+	write(filepath.Join(uploads, "0123456789-0123456789-0123456789-01234-clip.mov"))
+	write(filepath.Join(uploads, id, "clip.mov"))
+	workDir, err := makeWorkDir(id, filepath.Join(converted, "clip.mp4"))
+	require.NoError(t, err)
+	write(filepath.Join(workDir, "clip.mp4"))
+	write(filepath.Join(workDir, "clip.mp4_exiftool_tmp"))
+	write(filepath.Join(converted, "done.mp4"))
+
+	RemoveLeftovers(uploads, converted)
+
+	assert.ElementsMatch(t, []string{
+		"holiday.mov",
+		"0123456789-0123456789-0123456789-01234-clip.mov",
+		filepath.Join(id, "clip.mov"),
+	}, filesUnder(t, uploads), "files that no job created must stay")
+	assert.Equal(t, []string{"done.mp4"}, filesUnder(t, converted))
+	assert.NoDirExists(t, filepath.Join(converted, constants.TempDirName))
+
+	RemoveLeftovers(filepath.Join(uploads, "missing"), filepath.Join(converted, "missing")) // Must not panic
+}
