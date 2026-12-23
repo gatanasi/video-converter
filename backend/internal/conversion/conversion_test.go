@@ -7,7 +7,10 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
+	"github.com/gatanasi/video-converter/internal/constants"
 	"github.com/gatanasi/video-converter/internal/models"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -167,6 +170,7 @@ func TestConvertVideo_KeepSoundProducesAppleCompatibleAudio(t *testing.T) {
 				Status:           &models.ConversionStatus{Format: tt.targetFormat},
 			}
 
+			store.SetStatus(job.ConversionID, job.Status)
 			converter.convertVideo(job)
 
 			status, ok := store.GetStatus(job.ConversionID)
@@ -212,7 +216,7 @@ func TestConvertVideo_ExistingOutputFailsJobAndIsUntouched(t *testing.T) {
 			require.NoError(t, err)
 
 			store := NewStore()
-			NewVideoConverter(1, store).convertVideo(models.ConversionJob{
+			job := models.ConversionJob{
 				ConversionID:     "test",
 				TargetFormat:     "mp4",
 				VideoPreset:      "ultrafast",
@@ -220,7 +224,9 @@ func TestConvertVideo_ExistingOutputFailsJobAndIsUntouched(t *testing.T) {
 				UploadedFilePath: input,
 				OutputFilePath:   output,
 				Status:           &models.ConversionStatus{Format: "mp4", OutputPath: output},
-			})
+			}
+			store.SetStatus(job.ConversionID, job.Status)
+			NewVideoConverter(1, store).convertVideo(job)
 
 			status, ok := store.GetStatus("test")
 			require.True(t, ok)
@@ -249,4 +255,43 @@ func TestClaimOutputPath_OneJobAtATime(t *testing.T) {
 	release()
 	_, ok = converter.claimOutputPath(path)
 	assert.True(t, ok, "the path stayed claimed after release")
+}
+
+func TestProgressHandler(t *testing.T) {
+	const id = "test"
+	newJob := func(durationSeconds float64) (handle func(string), progress func() float64) {
+		store := NewStore()
+		store.SetStatus(id, &models.ConversionStatus{})
+		handle = NewVideoConverter(1, store).progressHandler(id, durationSeconds)
+		return handle, func() float64 {
+			status, _ := store.GetStatus(id)
+			return status.Progress
+		}
+	}
+
+	t.Run("Known duration", func(t *testing.T) {
+		handle, progress := newJob(8)
+		handle("out_time_us=N/A")
+		assert.Zero(t, progress())
+		handle("out_time_us=2000000")
+		assert.InDelta(t, 25, progress(), 0.001)
+		handle("frame=7")
+		handle("out_time_us=-1")
+		handle("not a pair")
+		assert.InDelta(t, 25, progress(), 0.001)
+		handle("out_time_us=9000000")
+		assert.InDelta(t, constants.ProgressMaxBeforeCompletion, progress(), 0.001)
+	})
+
+	t.Run("Unknown duration", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			handle, progress := newJob(0)
+			for range 3 {
+				handle("out_time_us=N/A")
+				handle("out_time_us=N/A") // Too soon to count
+				time.Sleep(constants.ProgressUpdateThrottle + time.Millisecond)
+			}
+			assert.InDelta(t, 3*constants.ProgressIncrementStep, progress(), 0.001)
+		})
+	})
 }

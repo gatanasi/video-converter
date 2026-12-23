@@ -78,6 +78,13 @@ const (
 	// before it is killed
 	ProcessKillDelay = 5 * time.Second
 
+	// FFmpegErrorTailSize is how many bytes of ffmpeg's error output are kept. The cause of a
+	// failure is at the end.
+	FFmpegErrorTailSize = 4 * 1024
+
+	// MaxOutputLineLength is how much of one line of ffmpeg's output is processed
+	MaxOutputLineLength = 4 * 1024
+
 	// MinThreadCount is the minimum number of threads for FFmpeg
 	MinThreadCount = 1
 
