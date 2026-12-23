@@ -118,6 +118,9 @@ const (
 	// DirectoryPermissions is the default permission mode for created directories
 	DirectoryPermissions os.FileMode = 0755
 
+	// TempDirName is the directory in the converted directory that holds unfinished videos
+	TempDirName = ".tmp"
+
 	// MaxFilenameLength is the maximum length for sanitized filenames
 	MaxFilenameLength = 100
 )

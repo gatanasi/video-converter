@@ -2,10 +2,12 @@ package conversion
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -241,20 +243,78 @@ func TestConvertVideo_ExistingOutputFailsJobAndIsUntouched(t *testing.T) {
 	}
 }
 
-// Two workers can hold jobs with the same output path before either has created the file.
-func TestClaimOutputPath_OneJobAtATime(t *testing.T) {
-	converter := NewVideoConverter(2, NewStore())
-	path := filepath.Join(t.TempDir(), "out.mp4")
+// copyingFFmpeg replaces ffmpeg by a script that copies its input to its output, and the other
+// tools by scripts that do nothing. Then more is run after the copy.
+func copyingFFmpeg(t *testing.T, more string) {
+	t.Helper()
+	putInPath(t, "ffprobe", "echo '{}'")
+	putInPath(t, "ffmpeg", `[ "$3" = -i ] || exit 9
+for output; do :; done
+cp "$4" "$output"
+`+more)
+	putInPath(t, "exiftool", ":")
+}
 
-	release, ok := converter.claimOutputPath(path)
-	require.True(t, ok)
+func newTestJob(id, input, output string) models.ConversionJob {
+	return models.ConversionJob{
+		ConversionID:     id,
+		TargetFormat:     "mp4",
+		VideoPreset:      "ultrafast",
+		VideoCRF:         28,
+		UploadedFilePath: input,
+		OutputFilePath:   output,
+		Status:           &models.ConversionStatus{Format: "mp4", OutputPath: output},
+	}
+}
 
-	_, ok = converter.claimOutputPath(path)
-	require.False(t, ok, "a second job claimed the same path")
+// Nothing was in the way when the job started, but something is when it wants to publish.
+func TestConvertVideo_OutputCreatedMeanwhileIsUntouched(t *testing.T) {
+	dir := t.TempDir()
+	input, output := filepath.Join(dir, "in.mkv"), filepath.Join(dir, "out.mp4")
+	require.NoError(t, os.WriteFile(input, []byte("this job's video"), 0o600))
+	copyingFFmpeg(t, fmt.Sprintf("echo 'another file' > '%s'", output))
 
-	release()
-	_, ok = converter.claimOutputPath(path)
-	assert.True(t, ok, "the path stayed claimed after release")
+	store := NewStore()
+	job := newTestJob("test", input, output)
+	store.SetStatus(job.ConversionID, job.Status)
+	NewVideoConverter(1, store).convertVideo(job)
+
+	status, _ := store.GetStatus(job.ConversionID)
+	assert.True(t, status.Complete)
+	assert.Equal(t, "Output file out.mp4 already exists", status.Error)
+	assert.Equal(t, []string{"out.mp4"}, filesUnder(t, dir))
+	assertFileContent(t, "another file\n", output)
+}
+
+// Jobs with the same output path are as good as impossible, but must not mix up their results.
+func TestConvertVideo_SameOutputPathSucceedsOnce(t *testing.T) {
+	dir := t.TempDir()
+	output := filepath.Join(dir, "out.mp4")
+	copyingFFmpeg(t, "")
+	store := NewStore()
+	converter := NewVideoConverter(1, store)
+
+	var wg sync.WaitGroup
+	ids := []string{"a", "b", "c", "d", "e"}
+	for _, id := range ids {
+		job := newTestJob(id, filepath.Join(dir, id+".mkv"), output)
+		require.NoError(t, os.WriteFile(job.UploadedFilePath, []byte("video of "+id), 0o600))
+		store.SetStatus(id, job.Status)
+		wg.Go(func() { converter.convertVideo(job) })
+	}
+	wg.Wait()
+
+	succeeded := []string{}
+	for _, id := range ids {
+		status, _ := store.GetStatus(id)
+		assert.True(t, status.Complete)
+		if status.Error == "" {
+			succeeded = append(succeeded, id)
+		}
+	}
+	require.Len(t, succeeded, 1)
+	assertFileContent(t, "video of "+succeeded[0], output)
+	assert.Equal(t, []string{"out.mp4"}, filesUnder(t, dir))
 }
 
 func TestProgressHandler(t *testing.T) {

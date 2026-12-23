@@ -237,7 +237,7 @@ func resolveAndValidateSubPath(baseDirConfig string, relativeSubPath string) (st
 func (h *Handler) resolveAndValidatePaths(baseFileName, targetFormat, conversionID string) (absInputPath, absOutputPath string, err error) {
 	// Generate relative filenames using conversionID for uniqueness
 	fileNameWithoutExt := strings.TrimSuffix(baseFileName, filepath.Ext(baseFileName))
-	inputFileName := fmt.Sprintf("%s-%s", conversionID, baseFileName)
+	inputFileName := conversion.InputFileName(conversionID, baseFileName)
 	// The first 8 characters of the UUID keep output names short and collisions very unlikely
 	shortID := conversionID[:8]
 	outputFileName := fmt.Sprintf("%s-%s.%s", fileNameWithoutExt, shortID, targetFormat)
@@ -747,17 +747,9 @@ func (h *Handler) ListFilesHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Build a set of filenames currently being written by active conversions
-	// so we can exclude them from the list (they are incomplete).
-	activeFiles := h.Store.GetActiveOutputFilenames()
-
 	fileInfos := make([]models.FileInfo, 0, len(entries))
 	for _, entry := range entries {
 		if !entry.IsDir() {
-			// Skip files that belong to in-progress conversions
-			if _, active := activeFiles[entry.Name()]; active {
-				continue
-			}
 			info, err := entry.Info()
 			if err != nil {
 				log.Printf("WARN: Could not get info for file %s: %v", entry.Name(), err)

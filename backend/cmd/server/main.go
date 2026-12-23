@@ -35,6 +35,8 @@ func main() {
 		}
 	}
 
+	conversion.RemoveLeftovers(conf.UploadsDir, conf.ConvertedDir)
+
 	middleware.InitCORS(conf.AllowedOrigins)
 
 	// Create conversion store for tracking active conversions
@@ -147,18 +149,13 @@ func setupFileCleanup(conf models.Config) {
 	})
 }
 
-// cleanupFiles removes old files from configured directories.
+// cleanupFiles removes old converted files. Uploads are not removed by age: each job removes its
+// own input when it ends, and a job may wait in the queue for longer than FileMaxAge.
 func cleanupFiles(conf models.Config) {
-	maxAge := constants.FileMaxAge
 	log.Println("Running cleanup for old files...")
 
-	uploadsRemoved := filestore.CleanupOldFiles(conf.UploadsDir, maxAge)
-	convertedRemoved := filestore.CleanupOldFiles(conf.ConvertedDir, maxAge)
-
-	totalRemoved := uploadsRemoved + convertedRemoved
-	if totalRemoved > 0 {
-		log.Printf("File cleanup finished. Removed %d total old files (%d uploaded, %d converted).",
-			totalRemoved, uploadsRemoved, convertedRemoved)
+	if removed := filestore.CleanupOldFiles(conf.ConvertedDir, constants.FileMaxAge); removed > 0 {
+		log.Printf("File cleanup finished. Removed %d old files.", removed)
 	} else {
 		log.Println("File cleanup finished. No old files needed removal.")
 	}
