@@ -3,8 +3,10 @@ package conversion
 import (
 	"fmt"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"github.com/gatanasi/video-converter/internal/constants"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -108,4 +110,25 @@ func watch(t *testing.T, subscription *Subscription, pause time.Duration, done <
 		}
 	}
 	return last
+}
+
+// A subscriber that is still showing a job when it is forgotten can stop doing so. That must not
+// hide how the job ended.
+func TestSubscription_ReportsForgottenJobs(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		store, _ := storeWithJobIn(t, StateRunning)
+		slow, fast := store.Subscribe(), store.Subscribe()
+		defer slow.Close()
+		defer fast.Close()
+
+		require.True(t, store.fail(testJobID, "it broke"))
+		ended := Event{Status: statusOf(t, store, testJobID)}
+		assert.Equal(t, []Event{ended}, fast.Take())
+
+		time.Sleep(constants.EndedJobRetention)
+		synctest.Wait()
+		removed := Event{Status: ended.Status, Removed: true}
+		assert.Equal(t, []Event{removed}, fast.Take())
+		assert.Equal(t, []Event{ended, removed}, slow.Take())
+	})
 }

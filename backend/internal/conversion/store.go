@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sync"
+	"time"
 
 	"github.com/gatanasi/video-converter/internal/constants"
 )
@@ -140,7 +141,7 @@ func (s *Store) next() (ctx context.Context, description Job, ok bool) {
 	if j.Download != nil {
 		j.state = StateDownloading
 	}
-	s.publish(j)
+	s.publish(Event{Status: j.status()})
 	return ctx, j.Job, true
 }
 
@@ -154,7 +155,7 @@ func (s *Store) advance(id string, from, to State) bool {
 		return false
 	}
 	j.state = to
-	s.publish(j)
+	s.publish(Event{Status: j.status()})
 	return true
 }
 
@@ -165,7 +166,7 @@ func (s *Store) setProgress(id string, percentage float64) {
 	percentage = min(max(percentage, 0), constants.ProgressMaxBeforeCompletion)
 	if j, ok := s.jobs[id]; ok && j.state == StateRunning && j.progress != percentage {
 		j.progress = percentage
-		s.publish(j)
+		s.publish(Event{Status: j.status()})
 	}
 }
 
@@ -244,6 +245,14 @@ func (s *Store) stop(message string) (queued []Job) {
 	return queued
 }
 
+// forget removes a job that ended a while ago.
+func (s *Store) forget(j *job) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.jobs, j.ID)
+	s.publish(Event{Status: j.status(), Removed: true})
+}
+
 // The methods below need the caller to hold mu.
 
 func (s *Store) checkRoom() error {
@@ -269,7 +278,7 @@ func (s *Store) enqueue(description Job) {
 	s.jobs[j.ID] = j
 	s.queue = append(s.queue, j)
 	s.wake.Signal()
-	s.publish(j)
+	s.publish(Event{Status: j.status()})
 }
 
 // end moves a job to a terminal state. The state is set before the worker is interrupted, so
@@ -283,7 +292,8 @@ func (s *Store) end(j *job, state State, message string) {
 	if j.cancel != nil {
 		j.cancel()
 	}
-	s.publish(j)
+	s.publish(Event{Status: j.status()})
+	time.AfterFunc(constants.EndedJobRetention, func() { s.forget(j) })
 }
 
 func (s *Store) active() []Status {
@@ -314,8 +324,8 @@ func (j *job) status() Status {
 	}
 }
 
-func (s *Store) publish(j *job) {
+func (s *Store) publish(event Event) {
 	for subscription := range s.subscriptions {
-		subscription.add(Event{Status: j.status()})
+		subscription.add(event)
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gatanasi/video-converter/internal/constants"
@@ -295,4 +296,28 @@ func TestStore_ConcurrentUse(t *testing.T) {
 		}
 	}
 	assert.Equal(t, aborts.Load(), aborted, "an accepted abort was overwritten")
+}
+
+func TestStore_ForgetsEndedJobs(t *testing.T) {
+	for _, state := range []State{StateDone, StateFailed, StateAborted} {
+		t.Run(string(state), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				store, _ := storeWithJobIn(t, state)
+				require.NoError(t, store.Enqueue(Job{ID: "active"}))
+
+				time.Sleep(constants.EndedJobRetention - time.Second)
+				assert.Equal(t, state, statusOf(t, store, testJobID).State)
+
+				time.Sleep(2 * time.Second)
+				_, exists := store.Status(testJobID)
+				assert.False(t, exists)
+				_, _, err := store.abort(testJobID)
+				assert.ErrorIs(t, err, ErrNotFound)
+
+				time.Sleep(100 * constants.EndedJobRetention)
+				assert.Equal(t, StateQueued, statusOf(t, store, "active").State, "only ended jobs may be forgotten")
+				assert.Len(t, store.jobs, 1)
+			})
+		})
+	}
 }

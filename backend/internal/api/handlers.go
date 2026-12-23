@@ -841,7 +841,7 @@ func (h *Handler) ActiveConversionsStreamHandler(w http.ResponseWriter, r *http.
 		}
 
 		for _, event := range subscription.Take() {
-			if err := writeStatusEvent(w, flusher, event.Status); err != nil {
+			if err := writeStreamEvent(w, flusher, event); err != nil {
 				log.Printf("WARN: SSE send error for conversion %s: %v", event.Status.ID, err)
 				return
 			}
@@ -876,15 +876,21 @@ func writeSSEHeartbeat(w http.ResponseWriter, flusher http.Flusher) error {
 	return nil
 }
 
-// streamEvent is the data of a "status" event in the event stream.
+// streamEvent is the data of an event in the event stream. Its type is "status" for a new or
+// changed conversion, or "removed" when the status of an old one is not available any more.
 type streamEvent struct {
-	Type         string                          `json:"type"`
-	ConversionID string                          `json:"conversionId"`
-	Status       models.ConversionStatusResponse `json:"status"`
+	Type         string                           `json:"type"`
+	ConversionID string                           `json:"conversionId"`
+	Status       *models.ConversionStatusResponse `json:"status,omitempty"`
 }
 
-func writeStatusEvent(w http.ResponseWriter, flusher http.Flusher, status conversion.Status) error {
-	return writeSSEEvent(w, flusher, "status", streamEvent{"status", status.ID, statusResponse(status)})
+func writeStreamEvent(w http.ResponseWriter, flusher http.Flusher, event conversion.Event) error {
+	payload := streamEvent{Type: "removed", ConversionID: event.Status.ID}
+	if !event.Removed {
+		response := statusResponse(event.Status)
+		payload.Type, payload.Status = "status", &response
+	}
+	return writeSSEEvent(w, flusher, payload.Type, payload)
 }
 
 // statusResponse is how the API describes a conversion, in every response and event.
