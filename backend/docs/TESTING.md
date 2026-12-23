@@ -41,7 +41,7 @@ This document describes the comprehensive test suite for the video converter bac
 
 - Returns every conversion that has not ended (queued, downloading, running or finalizing), oldest first
 - Non-GET requests receive 405 responses
-- The event stream (`/api/conversions/stream`) starts with the same conversions. A client that reads too slowly gets merged progress but always sees how a conversion ended
+- The event stream (`/api/conversions/stream`) starts with a list of the same conversions (`activeIds` in the event `connection_established`) and the status of each. A client that reconnects knows from the list which of its conversions ended in the meantime. A client that reads too slowly gets merged progress but always sees how a conversion ended
 
 ### 5. Upload Convert (`/api/convert/upload`)
 
