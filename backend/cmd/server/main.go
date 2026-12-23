@@ -34,15 +34,12 @@ func main() {
 		}
 	}
 
-	conversion.RemoveLeftovers(conf.UploadsDir, conf.ConvertedDir)
-
 	middleware.InitCORS(conf.AllowedOrigins)
 
 	// Create conversion store for tracking active conversions
 	store := conversion.NewStore()
 
 	converter := conversion.NewVideoConverter(conf.WorkerCount, store)
-	converter.Start()
 
 	handler := api.NewHandler(conf, converter, store)
 
@@ -50,6 +47,15 @@ func main() {
 	handler.SetupRoutes(mux)
 
 	server := newServer(conf, mux)
+
+	// Listen first. If this server is already running, starting it again has to fail here,
+	// before it removes the files that the other process is working on.
+	listener, err := net.Listen("tcp", server.Addr)
+	if err != nil {
+		log.Fatalf("Error starting server: %v", err)
+	}
+	conversion.RemoveLeftovers(conf.UploadsDir, conf.ConvertedDir)
+	converter.Start()
 
 	go setupFileCleanup(conf)
 
@@ -63,7 +69,7 @@ func main() {
 		fmt.Printf("Using %d conversion workers.\n", conf.WorkerCount)
 		fmt.Println("Allowed Origins:", conf.AllowedOrigins)
 		fmt.Println("Make sure FFmpeg and exiftool are installed and accessible in your PATH.")
-		if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+		if err := server.Serve(listener); err != nil && err != http.ErrServerClosed {
 			log.Fatalf("Error starting server: %v", err)
 		}
 	}()
