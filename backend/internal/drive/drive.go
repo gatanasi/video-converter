@@ -179,7 +179,9 @@ func (c *Client) handleDriveAPIError(resp *http.Response, contextMsg string) err
 // handleDriveAPIErrorResponse processes status code and body for errors.
 func (c *Client) handleDriveAPIErrorResponse(statusCode int, status string, bodyBytes []byte, contextMsg string) error {
 	// Some Google messages name the key ("Consumer 'api_key:...' has been suspended").
-	bodyBytes = bytes.ReplaceAll(bodyBytes, []byte(c.APIKey), []byte("[REDACTED]"))
+	if c.APIKey != "" {
+		bodyBytes = bytes.ReplaceAll(bodyBytes, []byte(c.APIKey), []byte("[REDACTED]"))
+	}
 
 	var googleError struct {
 		Error struct {

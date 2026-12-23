@@ -51,3 +51,17 @@ func TestClientEscapesIDs(t *testing.T) {
 	assert.Equal(t, `'x\' or \'\\' in parents and mimeType contains 'video'`, (*requests)[0].URL.Query().Get("q"))
 	assert.Equal(t, "/files/..%2Fabout%3Ffields=%2A&x=?alt=media", (*requests)[1].RequestURI)
 }
+
+func TestErrorWithoutAPIKeyIsNotRewritten(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, `{"error":{"message":"File not found","code":404}}`, http.StatusNotFound)
+	}))
+	t.Cleanup(server.Close)
+
+	// An empty key must not turn the redaction into "insert the marker between every byte".
+	client := &Client{BaseURL: server.URL + "/files"}
+	_, err := client.ListVideos("folder-id")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "File not found")
+	assert.NotContains(t, err.Error(), "[REDACTED]")
+}
