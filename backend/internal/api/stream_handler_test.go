@@ -146,6 +146,20 @@ for i in 1 2 3 4 5 6 7 8 9; do for j in 0 1 2 3 4 5 6 7 8 9; do echo "out_time_u
 	}
 }
 
+// At shutdown the jobs fail and the streams end at almost the same time.
+func TestStream_SendsWhatIsLeftWhenItEnds(t *testing.T) {
+	env := newHandlerTestEnv(t)
+	require.NoError(t, env.store.Enqueue(conversion.Job{ID: "a"}))
+	ended, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	for range 20 { // The handler may notice either one first
+		res := httptest.NewRecorder()
+		env.handler.ActiveConversionsStreamHandler(res, httptest.NewRequestWithContext(ended, http.MethodGet, RouteActiveConversionsStream, nil))
+		assert.Contains(t, res.Body.String(), `"conversionId":"a"`)
+	}
+}
+
 func TestWriteStreamEvent(t *testing.T) {
 	status := conversion.Status{ID: "a", FileName: "clip.mp4", Format: "mp4", Quality: "high",
 		State: conversion.StateFailed, Error: "it broke"}
