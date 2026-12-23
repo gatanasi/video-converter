@@ -89,8 +89,8 @@ export class ActiveConversionsComponent {
             if (this.pollingInterval === null) return; // The stream has newer information
             conversions.forEach(status => this.showStatus(status));
             this.settleMissing(conversions.map(status => status.id));
-        } catch (error: unknown) {
-            console.error('Error loading active conversions:', error);
+        } catch {
+            // The next poll tries again. The API service has logged the error.
         } finally {
             this.isPolling = false;
         }
@@ -111,8 +111,8 @@ export class ActiveConversionsComponent {
         let status: ConversionStatus | null;
         try {
             status = await apiService.getConversionStatus(conversionId);
-        } catch (error: unknown) {
-            console.error(`Error fetching status for ${conversionId}:`, error);
+        } catch {
+            // The API service has logged the error
             window.setTimeout(() => {
                 this.refreshing.delete(conversionId);
                 void this.refreshStatus(conversionId);
