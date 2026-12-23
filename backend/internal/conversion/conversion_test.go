@@ -1,6 +1,7 @@
 package conversion
 
 import (
+	"bytes"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -181,4 +182,71 @@ func TestConvertVideo_KeepSoundProducesAppleCompatibleAudio(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A job must not report another job's file as its own result, or modify or delete it.
+func TestConvertVideo_ExistingOutputFailsJobAndIsUntouched(t *testing.T) {
+	requireFFmpeg(t)
+
+	tests := []struct {
+		name      string
+		makeInput func(t *testing.T, dir string) string
+	}{
+		{"Valid input", func(t *testing.T, dir string) string {
+			return makeClip(t, dir, "in.mkv", "")
+		}},
+		// ffmpeg fails on this one, which leads to the cleanup that deletes the output.
+		{"Unreadable input", func(t *testing.T, dir string) string {
+			path := filepath.Join(dir, "in.mkv")
+			require.NoError(t, os.WriteFile(path, []byte("not a video"), 0o600))
+			return path
+		}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			input := tt.makeInput(t, dir)
+			output := makeClip(t, dir, "out.mp4", "")
+			before, err := os.ReadFile(output)
+			require.NoError(t, err)
+
+			store := NewStore()
+			NewVideoConverter(1, store).convertVideo(models.ConversionJob{
+				ConversionID:     "test",
+				TargetFormat:     "mp4",
+				VideoPreset:      "ultrafast",
+				VideoCRF:         28,
+				UploadedFilePath: input,
+				OutputFilePath:   output,
+				Status:           &models.ConversionStatus{Format: "mp4", OutputPath: output},
+			})
+
+			status, ok := store.GetStatus("test")
+			require.True(t, ok)
+			assert.True(t, status.Complete)
+			assert.Equal(t, "Output file out.mp4 already exists", status.Error)
+
+			after, err := os.ReadFile(output)
+			require.NoError(t, err, "the existing output was deleted")
+			assert.True(t, bytes.Equal(before, after), "the existing output was modified")
+			assert.NoFileExists(t, input, "the job's own input was not cleaned up")
+		})
+	}
+}
+
+// Two workers can hold jobs with the same output path before either has created the file.
+func TestClaimOutputPath_OneJobAtATime(t *testing.T) {
+	converter := NewVideoConverter(2, NewStore())
+	path := filepath.Join(t.TempDir(), "out.mp4")
+
+	release, ok := converter.claimOutputPath(path)
+	require.True(t, ok)
+
+	_, ok = converter.claimOutputPath(path)
+	require.False(t, ok, "a second job claimed the same path")
+
+	release()
+	_, ok = converter.claimOutputPath(path)
+	assert.True(t, ok, "the path stayed claimed after release")
 }

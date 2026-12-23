@@ -29,6 +29,7 @@ type VideoConverter struct {
 	queue        chan models.ConversionJob
 	wg           sync.WaitGroup
 	store        *Store
+	outputPaths  sync.Map // Output paths of the jobs that are converting now
 }
 
 // NewVideoConverter creates a new VideoConverter.
@@ -152,6 +153,22 @@ func selectAudioCodec(sourceCodecs []string) string {
 	return "copy"
 }
 
+// claimOutputPath reserves path for one job until release is called. It reports false if a
+// file is already there or another running job holds the path. convertVideo needs this
+// before it starts: it edits and deletes whatever is at its output path, and ffmpeg exits 0
+// when it refuses to overwrite a file.
+func (c *VideoConverter) claimOutputPath(path string) (release func(), ok bool) {
+	if _, taken := c.outputPaths.LoadOrStore(path, struct{}{}); taken {
+		return nil, false
+	}
+	release = func() { c.outputPaths.Delete(path) }
+	if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+		release()
+		return nil, false
+	}
+	return release, true
+}
+
 // convertVideo performs the actual video conversion using FFmpeg.
 func (c *VideoConverter) convertVideo(job models.ConversionJob) {
 	status := job.Status // Use the status pointer from the job
@@ -184,6 +201,18 @@ func (c *VideoConverter) convertVideo(job models.ConversionJob) {
 		return
 	}
 
+	releaseOutput, ok := c.claimOutputPath(outputPath)
+	if !ok {
+		errMsg := fmt.Sprintf("Output file %s already exists", filepath.Base(outputPath))
+		log.Printf("ERROR [job %s]: %s", conversionID, errMsg)
+		c.store.UpdateStatusWithError(conversionID, errMsg)
+		if removeErr := os.Remove(inputPath); removeErr != nil && !os.IsNotExist(removeErr) {
+			log.Printf("WARN [job %s]: Failed to remove input file %s: %v", conversionID, inputPath, removeErr)
+		}
+		return
+	}
+	defer releaseOutput()
+
 	// Determine optimal thread count (can be adjusted)
 	threadCount := runtime.NumCPU() - constants.ThreadCountReserve
 	if threadCount < constants.MinThreadCount {
@@ -192,6 +221,7 @@ func (c *VideoConverter) convertVideo(job models.ConversionJob) {
 
 	// Build FFmpeg arguments
 	ffmpegArgs := []string{
+		"-n", "-nostdin", // Never overwrite a file or wait for an answer
 		"-i", inputPath,
 		"-threads", strconv.Itoa(threadCount),
 		"-progress", "pipe:1", // Send progress info to stdout

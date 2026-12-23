@@ -229,8 +229,8 @@ func (h *Handler) resolveAndValidatePaths(baseFileName, targetFormat, conversion
 	// Generate relative filenames using conversionID for uniqueness
 	fileNameWithoutExt := strings.TrimSuffix(baseFileName, filepath.Ext(baseFileName))
 	inputFileName := fmt.Sprintf("%s-%s", conversionID, baseFileName)
-	// Use only the first 3 chars of UUID for the output filename
-	shortID := conversionID[:3]
+	// The first 8 characters of the UUID keep output names short and collisions very unlikely
+	shortID := conversionID[:8]
 	outputFileName := fmt.Sprintf("%s-%s.%s", fileNameWithoutExt, shortID, targetFormat)
 
 	// Resolve and validate input path
