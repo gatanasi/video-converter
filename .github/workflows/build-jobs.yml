@@ -7,10 +7,6 @@ on:
         required: false
         type: string
         default: '24.x'
-      go_version:
-        required: false
-        type: string
-        default: '1.25'
       go_lint_version:
         required: false
         type: string
@@ -139,10 +135,22 @@ jobs:
         with:
           ref: ${{ inputs.checkout_ref }}
 
+      # The binary that is released is built in the Dockerfile, where Renovate updates Go. Test
+      # with the same version.
+      - name: Read the Go version from the Dockerfile
+        id: go
+        run: |
+          version="$(sed -nE 's/^FROM golang:([0-9.]+)-.*/\1/p' Dockerfile)"
+          if [ -z "$version" ]; then
+            echo "::error file=Dockerfile::No line starts with 'FROM golang:<version>-'"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
       - name: Set up Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: ${{ inputs.go_version }}
+          go-version: ${{ steps.go.outputs.version }}
           check-latest: true
           cache-dependency-path: backend/go.sum
 
