@@ -21,7 +21,7 @@ This document describes the comprehensive test suite for the video converter bac
 
 ### 1. Config Endpoint (`/api/config`)
 
-- `TestConfigHandler/success` — GET returns config with default folder ID
+- `TestConfigHandler/success` — GET returns the default folder ID and the largest accepted upload in bytes
 - `TestConfigHandler/method not allowed` — POST returns 405
 
 ### 2. Status Endpoint (`/api/conversion/status/{id}`)
