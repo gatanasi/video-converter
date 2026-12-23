@@ -64,9 +64,6 @@ const (
 const (
 	// SSEHeartbeatInterval is the interval between SSE heartbeat messages
 	SSEHeartbeatInterval = 30 * time.Second
-
-	// SSESubscriberBufferSize is the buffer size for SSE event channels
-	SSESubscriberBufferSize = 16
 )
 
 // Video Conversion Configuration

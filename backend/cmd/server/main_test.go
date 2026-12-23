@@ -343,6 +343,30 @@ func TestShutdown_EndsEventStreamsPromptly(t *testing.T) {
 	})
 }
 
+func TestShutdown_TellsClientsThatTheirJobsFailed(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		server := startServer(t, nil)
+		body, contentType := uploadBody(t, 1<<10)
+		upload, err := server.client.Post("http://server"+api.RouteConvertUpload, contentType, body)
+		require.NoError(t, err)
+		require.Equal(t, http.StatusAccepted, upload.StatusCode)
+		_ = upload.Body.Close()
+		stream, err := server.client.Get("http://server" + api.RouteActiveConversionsStream)
+		require.NoError(t, err)
+		defer func() { _ = stream.Body.Close() }()
+		received := make(chan string)
+		go func() {
+			events, _ := io.ReadAll(stream.Body)
+			received <- string(events)
+		}()
+		synctest.Wait()
+
+		shutdown(server.Server, server.converter)
+
+		assert.Contains(t, <-received, "the server is shutting down")
+	})
+}
+
 // A transfer that outlasts the timeout is cut off. It must not end the process with an error.
 func TestShutdown_TimeoutCutsOffRemainingTransfers(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {

@@ -8,6 +8,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/gatanasi/video-converter/internal/constants"
 	"github.com/stretchr/testify/assert"
@@ -206,11 +207,21 @@ func TestStore_QueueIsBounded(t *testing.T) {
 	assert.ErrorIs(t, store.Enqueue(Job{ID: "c"}), ErrQueueFull)
 }
 
-// Workers, aborting users and readers all use the store at once. Run it with -race.
+// Workers, aborting users, and fast and slow subscribers all use the store at once. Run it with
+// -race.
 func TestStore_ConcurrentUse(t *testing.T) {
 	const jobs = 300
 	store := NewStore()
 	id := func(i int) string { return fmt.Sprintf("job-%d", i) }
+
+	done := make(chan struct{})
+	var watchers sync.WaitGroup
+	seen := make([]map[string]Status, 3)
+	for i := range seen {
+		subscription := store.Subscribe()
+		defer subscription.Close()
+		watchers.Go(func() { seen[i] = watch(t, subscription, time.Duration(i)*time.Millisecond, done) })
+	}
 
 	var published sync.Map
 	var workers sync.WaitGroup
@@ -267,6 +278,8 @@ func TestStore_ConcurrentUse(t *testing.T) {
 	require.Eventually(t, func() bool { return len(store.Active()) == 0 }, waitLimit, pollInterval)
 	store.stop("stopped")
 	workers.Wait()
+	close(done)
+	watchers.Wait()
 
 	var aborted int32
 	for i := range jobs {
@@ -276,6 +289,9 @@ func TestStore_ConcurrentUse(t *testing.T) {
 		assert.Equal(t, status.State == StateDone, wasPublished, "%s is %s", status.ID, status.State)
 		if status.State == StateAborted {
 			aborted++
+		}
+		for i, last := range seen {
+			assert.Equal(t, status, last[status.ID], "subscriber %d missed how the job ended", i)
 		}
 	}
 	assert.Equal(t, aborts.Load(), aborted, "an accepted abort was overwritten")
