@@ -606,8 +606,10 @@ func (h *Handler) ConfigHandler(w http.ResponseWriter, r *http.Request) {
 
 	response := struct {
 		DefaultDriveFolderId string `json:"defaultDriveFolderId"`
+		MaxUploadSizeBytes   int64  `json:"maxUploadSizeBytes"`
 	}{
 		DefaultDriveFolderId: h.Config.DefaultDriveFolderId,
+		MaxUploadSizeBytes:   h.Config.MaxFileSize,
 	}
 
 	h.sendJSONResponse(w, response, http.StatusOK)
