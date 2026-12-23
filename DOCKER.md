@@ -100,7 +100,7 @@ docker compose up -d
 
 ### Unfinished Videos
 
-A video appears in `converted/` only when it is complete. Until then, it is in `converted/.tmp/`. When the container starts, it removes what an interrupted run left there and in `uploads/`.
+A video appears in `converted/` only when it is complete. Until then, it is in `converted/.tmp/`. When the container starts, it removes what an interrupted run left there and in `uploads/`. Two containers must therefore not share these directories: one that starts would delete the unfinished work of the other.
 
 ### View Container Logs
 ```bash
