@@ -155,9 +155,8 @@ func (h *Handler) ListDriveVideosHandler(w http.ResponseWriter, r *http.Request)
 	log.Printf("Listing videos for folder: %s", folderID)
 	videos, err := h.Drive.ListVideos(folderID)
 	if err != nil {
-		genericErrMsg := "Failed to list videos from Google Drive"
-		log.Printf("ERROR: %s: %v", genericErrMsg, err)
-		h.sendErrorResponse(w, genericErrMsg, http.StatusInternalServerError)
+		log.Printf("ERROR: Failed to list videos from Google Drive: %v", err)
+		h.sendErrorResponse(w, "Failed to list videos from Google Drive", http.StatusInternalServerError)
 		return
 	}
 
@@ -219,9 +218,8 @@ func (h *Handler) ConvertFromDriveHandler(w http.ResponseWriter, r *http.Request
 	var request models.DriveConversionRequest
 	r.Body = http.MaxBytesReader(w, r.Body, constants.MaxJSONRequestSize)
 	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
-		errMsg := fmt.Sprintf("Failed to parse request: %v", err)
-		log.Printf("WARN: %s", errMsg)
-		h.sendErrorResponse(w, errMsg, http.StatusBadRequest)
+		log.Printf("WARN: Failed to parse request: %v", err)
+		h.sendErrorResponse(w, "Failed to parse request", http.StatusBadRequest)
 		return
 	}
 
@@ -429,9 +427,8 @@ func (h *Handler) ListFilesHandler(w http.ResponseWriter, r *http.Request) {
 			h.sendJSONResponse(w, []models.FileInfo{}, http.StatusOK)
 			return
 		}
-		errMsg := fmt.Sprintf("Failed to list files: %v", err)
-		log.Printf("ERROR: %s", errMsg)
-		h.sendErrorResponse(w, errMsg, http.StatusInternalServerError)
+		log.Printf("ERROR: Failed to list files: %v", err)
+		h.sendErrorResponse(w, "Failed to list files", http.StatusInternalServerError)
 		return
 	}
 

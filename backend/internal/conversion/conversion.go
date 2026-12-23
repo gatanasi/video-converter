@@ -6,12 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -269,30 +269,50 @@ func (c *VideoConverter) fail(job Job, message string) {
 
 // runFFmpeg converts the input of a job to outputPath. If it returns false, the job has ended.
 func (c *VideoConverter) runFFmpeg(ctx context.Context, job Job, info mediaInfo, outputPath string) bool {
+	const cannotStart = "Failed to start FFmpeg"
 	args, err := ffmpegArgs(job, info, outputPath)
 	if err != nil {
-		c.fail(job, fmt.Sprintf("Failed to start FFmpeg: %v", err))
+		log.Printf("ERROR [job %s]: %v", job.ID, err)
+		c.fail(job, cannotStart)
 		return false
 	}
 	log.Printf("Executing FFmpeg for job %s: ffmpeg %s", job.ID, strings.Join(args, " "))
 	cmd := c.command(ctx, syscall.SIGTERM, "ffmpeg", args...)
 
 	// With plain writers instead of pipes, Wait returns only after everything is read.
-	var errorTail tailWriter
+	var lastLine string
 	cmd.Stdout = &lineWriter{handle: c.progressHandler(job.ID, info.DurationSeconds)}
-	cmd.Stderr = io.MultiWriter(&errorTail, &lineWriter{handle: func(line string) {
+	cmd.Stderr = &lineWriter{handle: func(line string) {
 		log.Printf("FFmpeg stderr [%s]: %s", job.ID, line)
-	}})
+		if line = strings.TrimSpace(line); line != "" {
+			lastLine = line
+		}
+	}}
 
 	if err := cmd.Start(); err != nil {
-		c.fail(job, fmt.Sprintf("Failed to start FFmpeg: %v", err))
+		log.Printf("ERROR [job %s]: %v", job.ID, err)
+		c.fail(job, cannotStart)
 		return false
 	}
 	if err := cmd.Wait(); err != nil {
-		c.fail(job, fmt.Sprintf("FFmpeg execution failed: %v: %s", err, errorTail.String()))
+		log.Printf("WARN [job %s]: FFmpeg ended early: %v", job.ID, err)
+		c.fail(job, failureMessage(lastLine))
 		return false
 	}
 	return true
+}
+
+// absolutePath matches a slash that does not continue a word, or a Windows drive. FFmpeg writes
+// other slashes too, such as in "[out#0/mp4 @ 0x5c66]" and "30000/1001".
+var absolutePath = regexp.MustCompile(`(^|[^\w.])/\S|[A-Za-z]:\\`)
+
+// failureMessage tells the user that ffmpeg failed. The last line that ffmpeg wrote usually says
+// why, but it is left out if it names a file, because that is a path on the server.
+func failureMessage(lastLine string) string {
+	if lastLine == "" || absolutePath.MatchString(lastLine) {
+		return "Conversion failed"
+	}
+	return "Conversion failed: " + lastLine
 }
 
 // ffmpegArgs returns the arguments that convert the input of a job to outputPath.
@@ -332,6 +352,7 @@ func ffmpegArgs(job Job, info mediaInfo, outputPath string) ([]string, error) {
 	return append(args, // The same for all target formats
 		"-tag:v", "hvc1",
 		"-c:v", "libx265",
+		"-x265-params", "log-level=error", // x265 ignores -v, and its summary would hide an error
 		"-preset", job.Quality.Preset,
 		"-crf", strconv.Itoa(job.Quality.CRF),
 		"-movflags", "+faststart",

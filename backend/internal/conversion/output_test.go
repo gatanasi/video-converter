@@ -28,17 +28,6 @@ func copyOutput(t *testing.T, output string, newWriter func() io.Writer, check f
 	}
 }
 
-func TestTailWriter_KeepsTheEnd(t *testing.T) {
-	output := "early warning\n" + strings.Repeat("x", 3*constants.FFmpegErrorTailSize) + "\nthe actual reason\n"
-
-	copyOutput(t, output, func() io.Writer { return &tailWriter{} }, func(t *testing.T, w io.Writer) {
-		tail := w.(*tailWriter)
-		assert.True(t, strings.HasSuffix(tail.String(), "x\nthe actual reason"))
-		assert.LessOrEqual(t, len(tail.String()), constants.FFmpegErrorTailSize)
-		assert.Less(t, cap(tail.tail), 10*constants.FFmpegErrorTailSize)
-	})
-}
-
 func TestLineWriter_SplitsLinesOfAnyLength(t *testing.T) {
 	long := strings.Repeat("x", 3*constants.MaxOutputLineLength)
 	output := "frame=1\n\n" + long + "\nframe=2\nunfinished"

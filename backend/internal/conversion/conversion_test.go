@@ -248,6 +248,23 @@ func runJob(t *testing.T, job Job) Status {
 	return status
 }
 
+// x265 prints a summary when it closes, also after a failure. It must not hide what went wrong.
+func TestProcess_ReportsWhyFFmpegFailed(t *testing.T) {
+	requireFFmpeg(t)
+	ffmpeg, err := exec.LookPath("ffmpeg")
+	require.NoError(t, err)
+	dir := t.TempDir()
+	input := makeClip(t, dir, "in.mov", "")
+	// Writing fails after the first block, as on a full disk
+	putInPath(t, "ffmpeg", fmt.Sprintf(`trap '' XFSZ; ulimit -f 1; exec '%s' "$@"`, ffmpeg))
+
+	status := runJob(t, newTestJob("test", input, filepath.Join(dir, "out.mp4")))
+
+	assert.Equal(t, StateFailed, status.State)
+	assert.Regexp(t, "^Conversion failed: .*File too large", status.Error)
+	assert.Empty(t, filesUnder(t, dir))
+}
+
 // Nothing was in the way when the job started, but something is when it wants to publish.
 func TestProcess_OutputCreatedMeanwhileIsUntouched(t *testing.T) {
 	dir := t.TempDir()
