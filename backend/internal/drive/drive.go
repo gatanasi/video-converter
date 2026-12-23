@@ -14,14 +14,21 @@ import (
 	"github.com/gatanasi/video-converter/internal/utils"
 )
 
-const (
-	driveAPIBaseURL = "https://www.googleapis.com/drive/v3/files"
-)
+// Client reads files from Google Drive with an API key.
+type Client struct {
+	APIKey  string
+	BaseURL string // Drive "files" endpoint; tests point it at a local server
+}
+
+// NewClient creates a client for the public Google Drive API.
+func NewClient(apiKey string) *Client {
+	return &Client{APIKey: apiKey, BaseURL: "https://www.googleapis.com/drive/v3/files"}
+}
 
 // DownloadFile downloads a file from Google Drive, respecting size limits.
-func DownloadFile(fileID, apiKey, destinationPath string, maxFileSize int64) error {
+func (c *Client) DownloadFile(fileID, destinationPath string, maxFileSize int64) error {
 	log.Printf("Attempting download: File ID %s to %s", fileID, destinationPath)
-	downloadURL := fmt.Sprintf("%s/%s?alt=media&key=%s", driveAPIBaseURL, fileID, apiKey)
+	downloadURL := fmt.Sprintf("%s/%s?alt=media&key=%s", c.BaseURL, fileID, c.APIKey)
 
 	req, err := http.NewRequest("GET", downloadURL, nil)
 	if err != nil {
@@ -87,16 +94,16 @@ func DownloadFile(fileID, apiKey, destinationPath string, maxFileSize int64) err
 }
 
 // ListVideos lists video files within a specific Google Drive folder.
-func ListVideos(folderID string, apiKey string) ([]byte, error) {
+func (c *Client) ListVideos(folderID string) ([]byte, error) {
 	queryParams := url.Values{}
 	// Query for video mime types within the specified parent folder
 	queryParams.Set("q", fmt.Sprintf("'%s' in parents and mimeType contains 'video'", folderID))
 	// Request specific fields to minimize response size
 	queryParams.Set("fields", "files(id,name,mimeType,modifiedTime,size)")
 	queryParams.Set("orderBy", "name") // Order results by name
-	queryParams.Set("key", apiKey)
+	queryParams.Set("key", c.APIKey)
 
-	listURL := driveAPIBaseURL + "?" + queryParams.Encode()
+	listURL := c.BaseURL + "?" + queryParams.Encode()
 
 	req, err := http.NewRequest("GET", listURL, nil)
 	if err != nil {

@@ -30,6 +30,7 @@ type Handler struct {
 	Config    models.Config
 	Converter *conversion.VideoConverter
 	Store     *conversion.Store
+	Drive     *drive.Client
 }
 
 // NewHandler creates a new API handler.
@@ -38,6 +39,7 @@ func NewHandler(config models.Config, converter *conversion.VideoConverter, stor
 		Config:    config,
 		Converter: converter,
 		Store:     store,
+		Drive:     drive.NewClient(config.GoogleDriveAPIKey),
 	}
 }
 
@@ -143,7 +145,7 @@ func (h *Handler) ListDriveVideosHandler(w http.ResponseWriter, r *http.Request)
 	}
 
 	log.Printf("Listing videos for folder: %s", folderID)
-	responseBytes, err := drive.ListVideos(folderID, h.Config.GoogleDriveAPIKey)
+	responseBytes, err := h.Drive.ListVideos(folderID)
 	if err != nil {
 		errMsg := fmt.Sprintf("Failed to list videos from Google Drive: %v", err)
 		log.Printf("ERROR: %s", errMsg)
@@ -401,7 +403,7 @@ func (h *Handler) ConvertFromDriveHandler(w http.ResponseWriter, r *http.Request
 	h.Store.SetStatus(conversionID, status)
 
 	log.Printf("Starting download for job %s (File ID: %s) to %s", conversionID, request.FileID, uploadedFilePath)
-	if err := drive.DownloadFile(request.FileID, h.Config.GoogleDriveAPIKey, uploadedFilePath, h.Config.MaxFileSize); err != nil {
+	if err := h.Drive.DownloadFile(request.FileID, uploadedFilePath, h.Config.MaxFileSize); err != nil {
 		errMsg := fmt.Sprintf("Failed to download file from Google Drive: %v", err)
 		log.Printf("ERROR [job %s]: %s", conversionID, errMsg)
 		genericErrMsg := "Failed to download file from Google Drive"
