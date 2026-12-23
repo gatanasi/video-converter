@@ -3,6 +3,7 @@ package drive
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -38,12 +39,12 @@ func NewClient(apiKey string) *Client {
 	return &Client{APIKey: apiKey, BaseURL: "https://www.googleapis.com/drive/v3/files"}
 }
 
-// DownloadFile downloads a file from Google Drive, respecting size limits.
-func (c *Client) DownloadFile(fileID, destinationPath string, maxFileSize int64) error {
+// DownloadFile downloads a file from Google Drive, respecting size limits, until ctx is cancelled.
+func (c *Client) DownloadFile(ctx context.Context, fileID, destinationPath string, maxFileSize int64) error {
 	log.Printf("Attempting download: File ID %s to %s", fileID, destinationPath)
 	downloadURL := fmt.Sprintf("%s/%s?alt=media", c.BaseURL, url.PathEscape(fileID))
 
-	req, err := http.NewRequest("GET", downloadURL, nil)
+	req, err := http.NewRequestWithContext(ctx, "GET", downloadURL, nil)
 	if err != nil {
 		return fmt.Errorf("failed to create download request for file ID %s: %w", fileID, err)
 	}

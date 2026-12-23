@@ -26,8 +26,9 @@ const (
 	// HTTPIdleTimeout is the maximum amount of time to wait for the next request
 	HTTPIdleTimeout = 180 * time.Second
 
-	// ShutdownTimeout is the graceful shutdown timeout
-	ShutdownTimeout = 30 * time.Second
+	// ShutdownTimeout is how long open requests may take to finish during shutdown. Together
+	// with ProcessKillDelay it must stay below stop_grace_period in compose.yaml.
+	ShutdownTimeout = 10 * time.Second
 )
 
 // Request Size Limits
@@ -67,6 +68,10 @@ const (
 const (
 	// FFprobeTimeout is the timeout for ffprobe operations
 	FFprobeTimeout = 15 * time.Second
+
+	// ProcessKillDelay is how long ffmpeg or exiftool may take to exit during shutdown
+	// before it is killed
+	ProcessKillDelay = 5 * time.Second
 
 	// MinThreadCount is the minimum number of threads for FFmpeg
 	MinThreadCount = 1

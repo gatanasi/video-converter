@@ -108,7 +108,7 @@ func TestProbeMedia(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			info, err := probeMedia(makeClip(t, dir, tt.file, tt.audioEncoder, tt.outputArgs...))
+			info, err := probeMedia(t.Context(), makeClip(t, dir, tt.file, tt.audioEncoder, tt.outputArgs...))
 			require.NoError(t, err)
 			assert.Equal(t, tt.expected, info.AudioCodecs)
 			assert.InDelta(t, 1.0, info.DurationSeconds, 0.1)
@@ -116,7 +116,7 @@ func TestProbeMedia(t *testing.T) {
 	}
 
 	t.Run("Missing file", func(t *testing.T) {
-		_, err := probeMedia(filepath.Join(dir, "missing.mkv"))
+		_, err := probeMedia(t.Context(), filepath.Join(dir, "missing.mkv"))
 		assert.Error(t, err)
 	})
 }
@@ -174,7 +174,7 @@ func TestConvertVideo_KeepSoundProducesAppleCompatibleAudio(t *testing.T) {
 			require.Empty(t, status.Error)
 			require.True(t, status.Complete)
 
-			info, err := probeMedia(output)
+			info, err := probeMedia(t.Context(), output)
 			require.NoError(t, err)
 			assert.Equal(t, tt.wantAudio, info.AudioCodecs)
 			if tt.wantCopy {

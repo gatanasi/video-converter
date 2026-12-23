@@ -17,6 +17,7 @@ services:
       PORT: ${PORT:-3000}
       MAX_FILE_SIZE_MB: ${MAX_FILE_SIZE_MB:-2000}
     init: true
+    stop_grace_period: 30s # The server needs up to 15s to stop conversions and open downloads
     volumes:
       - ./uploads:/app/uploads
       - ./converted:/app/converted

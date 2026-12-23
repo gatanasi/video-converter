@@ -407,7 +407,7 @@ func (h *Handler) ConvertFromDriveHandler(w http.ResponseWriter, r *http.Request
 	h.Store.SetStatus(conversionID, status)
 
 	log.Printf("Starting download for job %s (File ID: %s) to %s", conversionID, request.FileID, uploadedFilePath)
-	if err := h.Drive.DownloadFile(request.FileID, uploadedFilePath, h.Config.MaxFileSize); err != nil {
+	if err := h.Drive.DownloadFile(h.Converter.Context(), request.FileID, uploadedFilePath, h.Config.MaxFileSize); err != nil {
 		errMsg := fmt.Sprintf("Failed to download file from Google Drive: %v", err)
 		log.Printf("ERROR [job %s]: %s", conversionID, errMsg)
 		genericErrMsg := "Failed to download file from Google Drive"
@@ -443,7 +443,7 @@ func (h *Handler) ConvertFromDriveHandler(w http.ResponseWriter, r *http.Request
 		// Replace with safe removal
 		h.safeRemoveFile(h.Config.UploadsDir, uploadedFilePath, fmt.Sprintf("job %s", conversionID))
 
-		h.sendErrorResponse(w, "Server busy, conversion queue is full", http.StatusServiceUnavailable)
+		h.sendQueueError(w, err)
 		return
 	}
 
@@ -622,7 +622,7 @@ func (h *Handler) UploadConvertHandler(w http.ResponseWriter, r *http.Request) {
 		// Replace with safe file removal
 		h.safeRemoveFile(h.Config.UploadsDir, uploadedFilePath, fmt.Sprintf("job %s", conversionID))
 
-		h.sendErrorResponse(w, "Server busy, conversion queue is full", http.StatusServiceUnavailable)
+		h.sendQueueError(w, err)
 		return
 	}
 
@@ -632,6 +632,15 @@ func (h *Handler) UploadConvertHandler(w http.ResponseWriter, r *http.Request) {
 		ConversionID: conversionID,
 	}
 	h.sendJSONResponse(w, response, http.StatusAccepted)
+}
+
+// sendQueueError tells the client why its job was not accepted.
+func (h *Handler) sendQueueError(w http.ResponseWriter, err error) {
+	errMsg := "Server busy, conversion queue is full"
+	if errors.Is(err, conversion.ErrStopped) {
+		errMsg = "Server is shutting down"
+	}
+	h.sendErrorResponse(w, errMsg, http.StatusServiceUnavailable)
 }
 
 // StatusHandler returns the status of a conversion job.

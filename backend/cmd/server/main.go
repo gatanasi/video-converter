@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -40,7 +41,6 @@ func main() {
 
 	converter := conversion.NewVideoConverter(conf.WorkerCount, store)
 	converter.Start()
-	defer converter.Stop()
 
 	handler := api.NewHandler(conf, converter, store)
 
@@ -68,26 +68,40 @@ func main() {
 
 	<-stop // Wait for interrupt signal
 
-	// Initiate graceful shutdown
+	fmt.Println("Server shutting down...")
+	shutdown(server, converter)
+	fmt.Println("Server stopped")
+}
+
+// shutdown ends all jobs, then all connections. Jobs come first so that their files are
+// removed even if the process is killed during the rest, and so that connected clients still
+// see the jobs fail.
+func shutdown(server *http.Server, converter *conversion.VideoConverter) {
+	converter.Stop()
+
 	ctx, cancel := context.WithTimeout(context.Background(), constants.ShutdownTimeout)
 	defer cancel()
-
-	fmt.Println("Server shutting down...")
 	if err := server.Shutdown(ctx); err != nil {
-		log.Fatalf("Server shutdown failed: %v", err)
+		log.Printf("WARN: Cutting off requests that are still open after %v: %v", constants.ShutdownTimeout, err)
+		_ = server.Close()
 	}
-	fmt.Println("Server gracefully stopped")
 }
 
 // newServer creates the HTTP server for handler. It sets no ReadTimeout or WriteTimeout,
 // because those cover a whole transfer; middleware.Deadlines limits stalled clients instead.
 func newServer(conf models.Config, handler http.Handler) *http.Server {
-	return &http.Server{
+	// Shutdown waits for open requests, and an event stream ends only when its request
+	// context does.
+	ctx, cancel := context.WithCancel(context.Background())
+	server := &http.Server{
 		Addr:              ":" + conf.Port,
 		Handler:           middleware.Deadlines(api.RouteConvertUpload, middleware.CORS(handler)),
 		ReadHeaderTimeout: constants.HTTPReadHeaderTimeout,
 		IdleTimeout:       constants.HTTPIdleTimeout,
+		BaseContext:       func(net.Listener) context.Context { return ctx },
 	}
+	server.RegisterOnShutdown(cancel)
+	return server
 }
 
 // setupFileCleanup schedules periodic cleanup of old files.

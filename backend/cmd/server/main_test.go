@@ -267,3 +267,42 @@ func TestServer_EventStreamStaysOpen(t *testing.T) {
 		assert.GreaterOrEqual(t, time.Since(start), time.Hour, "the stream ended early")
 	})
 }
+
+func TestShutdown_EndsEventStreamsPromptly(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		server := startServer(t, nil)
+		res, err := server.client.Get("http://server" + api.RouteActiveConversionsStream)
+		require.NoError(t, err)
+		defer func() { _ = res.Body.Close() }()
+		streamEnd := make(chan error)
+		go func() {
+			_, err := io.Copy(io.Discard, res.Body)
+			streamEnd <- err
+		}()
+		synctest.Wait() // The client has read everything so far and waits for the next event
+
+		start := time.Now()
+		shutdown(server.Server, server.converter)
+
+		assert.Less(t, time.Since(start), time.Second)
+		assert.NoError(t, <-streamEnd, "the stream was cut off instead of ended")
+	})
+}
+
+// A transfer that outlasts the timeout is cut off. It must not end the process with an error.
+func TestShutdown_TimeoutCutsOffRemainingTransfers(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		server := startServer(t, nil)
+		require.NoError(t, os.WriteFile(filepath.Join(server.conf.ConvertedDir, "clip.mp4"), make([]byte, 1<<20), 0o600))
+		res, err := server.client.Get("http://server" + api.RouteDownload + "clip.mp4")
+		require.NoError(t, err)
+		defer func() { _ = res.Body.Close() }()
+
+		start := time.Now()
+		shutdown(server.Server, server.converter)
+
+		assert.InDelta(t, constants.ShutdownTimeout.Seconds(), time.Since(start).Seconds(), 1)
+		_, err = io.Copy(io.Discard, res.Body)
+		assert.Error(t, err)
+	})
+}
