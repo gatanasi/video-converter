@@ -1,0 +1,53 @@
+package drive
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// newTestClient returns a client for a local server that records each request and
+// answers it with body.
+func newTestClient(t *testing.T, body string) (*Client, *[]*http.Request) {
+	t.Helper()
+	var requests []*http.Request
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests = append(requests, r)
+		_, _ = w.Write([]byte(body))
+	}))
+	t.Cleanup(server.Close)
+
+	client := NewClient("test-api-key")
+	client.BaseURL = server.URL + "/files"
+	return client, &requests
+}
+
+func TestClientSendsAPIKeyInHeaderOnly(t *testing.T) {
+	client, requests := newTestClient(t, `{"files":[]}`)
+
+	_, err := client.ListVideos("folder-id")
+	require.NoError(t, err)
+	require.NoError(t, client.DownloadFile("file-id", filepath.Join(t.TempDir(), "video.mp4"), 1024))
+
+	require.Len(t, *requests, 2)
+	for _, r := range *requests {
+		assert.Equal(t, "test-api-key", r.Header.Get("X-Goog-Api-Key"), r.URL.Path)
+		assert.NotContains(t, r.URL.String(), "test-api-key")
+	}
+}
+
+func TestClientEscapesIDs(t *testing.T) {
+	client, requests := newTestClient(t, `{"files":[]}`)
+
+	_, err := client.ListVideos(`x' or '\`)
+	require.NoError(t, err)
+	require.NoError(t, client.DownloadFile("../about?fields=*&x=", filepath.Join(t.TempDir(), "video.mp4"), 1024))
+
+	require.Len(t, *requests, 2)
+	assert.Equal(t, `'x\' or \'\\' in parents and mimeType contains 'video'`, (*requests)[0].URL.Query().Get("q"))
+	assert.Equal(t, "/files/..%2Fabout%3Ffields=%2A&x=?alt=media", (*requests)[1].RequestURI)
+}

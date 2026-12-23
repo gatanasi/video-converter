@@ -3,13 +3,130 @@ package api
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
+	"log"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"strings"
 	"testing"
 
 	"github.com/gatanasi/video-converter/internal/models"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
+
+// useFakeDrive points the handler's Drive client at a local server.
+func (env *handlerTestEnv) useFakeDrive(t *testing.T, handler http.HandlerFunc) *httptest.Server {
+	t.Helper()
+	server := httptest.NewServer(handler)
+	t.Cleanup(server.Close)
+	env.handler.Drive.BaseURL = server.URL
+	return server
+}
+
+// captureLogs collects everything written to the standard logger until the test ends.
+func captureLogs(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	var logs bytes.Buffer
+	original := log.Writer()
+	log.SetOutput(&logs)
+	t.Cleanup(func() { log.SetOutput(original) })
+	return &logs
+}
+
+func newListRequest(folderID string) *http.Request {
+	return httptest.NewRequest(http.MethodGet, RouteListDriveVideos+"?folderId="+url.QueryEscape(folderID), nil)
+}
+
+func newConvertRequest(t *testing.T, fileID string) *http.Request {
+	t.Helper()
+	payload, err := json.Marshal(models.DriveConversionRequest{FileID: fileID, FileName: "test.mov", TargetFormat: "mp4"})
+	require.NoError(t, err)
+	return httptest.NewRequest(http.MethodPost, RouteConvertFromDrive, bytes.NewReader(payload))
+}
+
+func TestDriveFailuresDoNotLeakAPIKey(t *testing.T) {
+	const apiKey = "SECRETKEY123"
+
+	failures := []struct {
+		name    string
+		respond http.HandlerFunc // nil: the server is unreachable
+		wantLog string           // the operator still needs the cause
+	}{
+		{"transport error", nil, "http://127.0.0.1"},
+		{"Google's message names the key", func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = fmt.Fprintf(w, `{"error":{"code":403,"message":"Permission denied: Consumer 'api_key:%s' has been suspended."}}`, apiKey)
+		}, "has been suspended"},
+		{"truncated non-JSON body holds the key", func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusBadGateway)
+			_, _ = fmt.Fprint(w, strings.Repeat("x", 92)+apiKey+strings.Repeat("x", 50))
+		}, "502 Bad Gateway"},
+	}
+
+	endpoints := []struct {
+		name       string
+		newRequest func(t *testing.T) *http.Request
+		serve      func(h *Handler) http.HandlerFunc
+		wantError  string
+	}{
+		{"list", func(*testing.T) *http.Request { return newListRequest("folder-id") },
+			func(h *Handler) http.HandlerFunc { return h.ListDriveVideosHandler },
+			"Failed to list videos from Google Drive"},
+		{"convert", func(t *testing.T) *http.Request { return newConvertRequest(t, "file-id") },
+			func(h *Handler) http.HandlerFunc { return h.ConvertFromDriveHandler },
+			"Failed to download file from Google Drive"},
+	}
+
+	for _, failure := range failures {
+		for _, endpoint := range endpoints {
+			t.Run(failure.name+"/"+endpoint.name, func(t *testing.T) {
+				env := newHandlerTestEnv(t)
+				env.handler.Drive.APIKey = apiKey
+				server := env.useFakeDrive(t, failure.respond)
+				if failure.respond == nil {
+					server.Close()
+				}
+				logs := captureLogs(t)
+				res := httptest.NewRecorder()
+
+				endpoint.serve(env.handler)(res, endpoint.newRequest(t))
+
+				assert.Equal(t, http.StatusInternalServerError, res.Code)
+				// "SECRET" also catches a key cut short by truncation.
+				assert.NotContains(t, res.Body.String(), "SECRET")
+				assert.NotContains(t, logs.String(), "SECRET")
+				assert.Contains(t, logs.String(), failure.wantLog)
+
+				var response models.ConversionResponse
+				require.NoError(t, json.NewDecoder(res.Body).Decode(&response))
+				assert.Equal(t, endpoint.wantError, response.Error)
+			})
+		}
+	}
+}
+
+func TestDriveHandlersRejectInvalidIDs(t *testing.T) {
+	for _, id := range []string{"x' in parents or 'y", "../about", "a/b", "a?b=c", "a b", "a\n", "é"} {
+		t.Run(id, func(t *testing.T) {
+			env := newHandlerTestEnv(t)
+			env.useFakeDrive(t, func(_ http.ResponseWriter, r *http.Request) {
+				t.Errorf("invalid ID reached Google Drive: %s", r.URL)
+			})
+
+			res := httptest.NewRecorder()
+			env.handler.ListDriveVideosHandler(res, newListRequest(id))
+			assert.Equal(t, http.StatusBadRequest, res.Code)
+			assert.Contains(t, res.Body.String(), "folderId")
+
+			res = httptest.NewRecorder()
+			env.handler.ConvertFromDriveHandler(res, newConvertRequest(t, id))
+			assert.Equal(t, http.StatusBadRequest, res.Code)
+			assert.Contains(t, res.Body.String(), "fileId")
+		})
+	}
+}
 
 func TestConvertFromDriveHandler(t *testing.T) {
 	t.Run("missing fields", func(t *testing.T) {
@@ -92,5 +209,42 @@ func TestListDriveVideosHandler(t *testing.T) {
 		env.handler.ListDriveVideosHandler(res, req)
 
 		assert.Equal(t, http.StatusMethodNotAllowed, res.Code)
+	})
+	t.Run("returns the videos from every page", func(t *testing.T) {
+		env := newHandlerTestEnv(t)
+		pages := map[string]string{
+			"":       `{"nextPageToken":"page/2","files":[{"id":"a"},{"id":"b"}]}`,
+			"page/2": `{"nextPageToken":"page/3"}`, // Drive may send empty pages before the last one
+			"page/3": `{"files":[{"id":"c"}]}`,
+		}
+		env.useFakeDrive(t, func(w http.ResponseWriter, r *http.Request) {
+			query := r.URL.Query()
+			assert.Equal(t, "1000", query.Get("pageSize"))
+			assert.Contains(t, query.Get("fields"), "nextPageToken")
+			_, _ = fmt.Fprint(w, pages[query.Get("pageToken")])
+		})
+		res := httptest.NewRecorder()
+
+		env.handler.ListDriveVideosHandler(res, newListRequest("folder-id"))
+
+		require.Equal(t, http.StatusOK, res.Code)
+		var videos []models.GoogleDriveFile
+		require.NoError(t, json.NewDecoder(res.Body).Decode(&videos))
+		assert.Equal(t, []models.GoogleDriveFile{{ID: "a"}, {ID: "b"}, {ID: "c"}}, videos)
+	})
+
+	t.Run("gives up when pages never end", func(t *testing.T) {
+		env := newHandlerTestEnv(t)
+		requests := 0
+		env.useFakeDrive(t, func(w http.ResponseWriter, _ *http.Request) {
+			requests++
+			_, _ = fmt.Fprint(w, `{"nextPageToken":"again","files":[{"id":"a"}]}`)
+		})
+		res := httptest.NewRecorder()
+
+		env.handler.ListDriveVideosHandler(res, newListRequest("folder-id"))
+
+		assert.Equal(t, http.StatusInternalServerError, res.Code)
+		assert.Equal(t, 100, requests)
 	})
 }

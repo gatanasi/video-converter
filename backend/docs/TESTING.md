@@ -47,7 +47,7 @@ This document describes the comprehensive test suite for the video converter bac
 
 ### 6. Convert From Drive (`/api/convert/drive`)
 
-- Validates required fields and restricts target format to `mp4` or `mov`
+- Validates required fields and the file ID, and restricts target format to `mp4` or `mov`
 - Unknown quality names are logged, defaulting to safe presets
 
 ### 7. Abort Conversion (`/api/conversion/abort/{id}`)
@@ -56,8 +56,12 @@ This document describes the comprehensive test suite for the video converter bac
 
 ### 8. Drive Video Listing (`/api/videos/drive`)
 
-- Rejects missing `folderId`
+- Rejects a missing or invalid `folderId`
 - Restricts to GET with appropriate error messaging
+- Returns the videos from every result page and gives up if the pages never end
+- For this endpoint and `/api/convert/drive`: the API key never appears in a response or log line when Google Drive fails
+
+Tests point `Handler.Drive.BaseURL` at an `httptest` server (see `useFakeDrive`). They must never call Google.
 
 ## Test Patterns and Best Practices
 

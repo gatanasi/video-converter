@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"sort"
 	"strconv"
@@ -24,6 +25,9 @@ import (
 	"github.com/gatanasi/video-converter/internal/utils"
 	"github.com/google/uuid"
 )
+
+// driveIDPattern matches Google Drive file and folder IDs.
+var driveIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 
 // Handler encapsulates dependencies for API handlers.
 type Handler struct {
@@ -143,25 +147,21 @@ func (h *Handler) ListDriveVideosHandler(w http.ResponseWriter, r *http.Request)
 		h.sendErrorResponse(w, "Missing 'folderId' query parameter", http.StatusBadRequest)
 		return
 	}
+	if !driveIDPattern.MatchString(folderID) {
+		h.sendErrorResponse(w, "Invalid 'folderId' query parameter", http.StatusBadRequest)
+		return
+	}
 
 	log.Printf("Listing videos for folder: %s", folderID)
-	responseBytes, err := h.Drive.ListVideos(folderID)
+	videos, err := h.Drive.ListVideos(folderID)
 	if err != nil {
-		errMsg := fmt.Sprintf("Failed to list videos from Google Drive: %v", err)
-		log.Printf("ERROR: %s", errMsg)
-		h.sendErrorResponse(w, errMsg, http.StatusInternalServerError)
+		genericErrMsg := "Failed to list videos from Google Drive"
+		log.Printf("ERROR: %s: %v", genericErrMsg, err)
+		h.sendErrorResponse(w, genericErrMsg, http.StatusInternalServerError)
 		return
 	}
 
-	var fileList models.GoogleDriveFileList
-	if err := json.Unmarshal(responseBytes, &fileList); err != nil {
-		errMsg := fmt.Sprintf("Failed to parse response from Google Drive: %v", err)
-		log.Printf("ERROR: %s", errMsg)
-		h.sendErrorResponse(w, errMsg, http.StatusInternalServerError)
-		return
-	}
-
-	h.sendJSONResponse(w, fileList.Files, http.StatusOK)
+	h.sendJSONResponse(w, videos, http.StatusOK)
 }
 
 // isPathWithinBase checks if the targetPath is safely within the baseDir.
@@ -362,6 +362,10 @@ func (h *Handler) ConvertFromDriveHandler(w http.ResponseWriter, r *http.Request
 
 	if request.FileID == "" || request.FileName == "" || request.TargetFormat == "" {
 		h.sendErrorResponse(w, "Missing required fields: fileId, fileName, targetFormat", http.StatusBadRequest)
+		return
+	}
+	if !driveIDPattern.MatchString(request.FileID) {
+		h.sendErrorResponse(w, "Invalid fileId", http.StatusBadRequest)
 		return
 	}
 
