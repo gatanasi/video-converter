@@ -156,14 +156,30 @@ server {
     
     ssl_certificate /path/to/cert.pem;
     ssl_certificate_key /path/to/key.pem;
-    
+
+    # nginx refuses uploads above 1 MB by default. The app has its own limit (MAX_FILE_SIZE_MB)
+    client_max_body_size 0;
+
     location / {
         proxy_pass http://localhost:3000;
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
+
+        # Pass on uploads, downloads and progress updates as they arrive, without storing them
+        proxy_http_version 1.1;
+        proxy_request_buffering off;
+        proxy_buffering off;
+
+        # The longest pause in a transfer, not its whole duration. The app also waits 5 minutes
+        client_body_timeout 5m;
+        send_timeout 5m;
+        proxy_send_timeout 5m;
+        proxy_read_timeout 5m;
     }
 }
 ```
+
+The app compares the `Host` header with the address of the page to recognize its own page. If nginx does not listen on port 80 or 443, use `proxy_set_header Host $host:$server_port;`.
 
 Then update your `.env`:
 ```bash

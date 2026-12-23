@@ -179,19 +179,12 @@ To reverse a video, FFmpeg keeps all of its uncompressed frames in memory. A sma
 The limit is for each conversion, and all workers may reverse a video at the same time. FFmpeg also needs memory to encode, which grows with the resolution. With the defaults and the `memory` limit above, 2 workers may use 1 GB each, which leaves 2 GB for the encoders and the server. If you raise `REVERSE_MEMORY_LIMIT_MB` or `WORKER_COUNT`, make sure that there is enough memory for `WORKER_COUNT` × `REVERSE_MEMORY_LIMIT_MB` and the encoders.
 
 ### Reverse Proxy Setup
-Example nginx configuration:
-```nginx
-server {
-    listen 80;
-    server_name converter.example.com;
-    
-    location / {
-        proxy_pass http://localhost:3000;
-        proxy_set_header Host $host;
-        proxy_set_header X-Real-IP $remote_addr;
-    }
-}
-```
+See the [nginx example](README.md#with-https-recommended) in the README. With any other reverse proxy, also make sure that it:
+
+- accepts request bodies up to `MAX_FILE_SIZE_MB` and 1 MB more (nginx refuses more than 1 MB by default)
+- passes on uploads and responses as they arrive, instead of storing them first
+- waits for more than 30 seconds without data, because the stream of progress updates may be silent for that long
+- passes on the `Host` header, including a port other than 80 or 443
 
 ## Published Image Platform
 
