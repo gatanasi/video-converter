@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/gatanasi/video-converter/internal/constants"
+	"github.com/gatanasi/video-converter/internal/filestore"
 	"github.com/gatanasi/video-converter/internal/utils"
 )
 
@@ -52,7 +53,7 @@ func (c *VideoConverter) Start() {
 // Stop refuses new jobs, fails the current ones, and waits until their files are removed.
 func (c *VideoConverter) Stop() {
 	for _, job := range c.store.stop("Conversion interrupted: the server is shutting down") {
-		removeFile(job.InputPath)
+		filestore.Remove(job.InputPath)
 	}
 	c.wg.Wait() // Wait for all worker goroutines to exit
 	log.Println("All conversion workers stopped")
@@ -67,7 +68,7 @@ func (c *VideoConverter) Abort(id string) error {
 	}
 	log.Printf("INFO [job %s]: Aborted by user", id)
 	if wasQueued {
-		removeFile(job.InputPath)
+		filestore.Remove(job.InputPath)
 	}
 	return nil
 }
@@ -177,7 +178,7 @@ func (c *VideoConverter) command(ctx context.Context, stopSignal os.Signal, name
 // comes after the video is complete. Nothing of the job is left on disk when process returns,
 // except the published video.
 func (c *VideoConverter) process(ctx context.Context, job Job) {
-	defer removeFile(job.InputPath)
+	defer filestore.Remove(job.InputPath)
 
 	if job.Download != nil {
 		if err := job.Download(ctx, job.InputPath); err != nil {

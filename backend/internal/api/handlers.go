@@ -6,13 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log"
 	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 
@@ -163,185 +163,36 @@ func (h *Handler) ListDriveVideosHandler(w http.ResponseWriter, r *http.Request)
 	h.sendJSONResponse(w, videos, http.StatusOK)
 }
 
-// isPathWithinBase checks if the targetPath is safely within the baseDir.
-// It resolves both paths to absolute paths for comparison.
-func isPathWithinBase(baseDir, targetPath string) (bool, error) {
-	absBaseDir, err := filepath.Abs(baseDir)
+var (
+	errInvalidFilename = errors.New("invalid filename")
+	errNotRegularFile  = errors.New("not a regular file")
+)
+
+// convertedFile returns the path of a converted file whose name comes from a client. Only
+// regular files directly in the converted directory have one. If there is no such file, the
+// error is fs.ErrNotExist.
+func (h *Handler) convertedFile(filename string) (string, error) {
+	if filename == "" || strings.Contains(filename, "..") || strings.ContainsAny(filename, `/\`) {
+		return "", errInvalidFilename
+	}
+	path := filepath.Join(h.Config.ConvertedDir, filename)
+	info, err := os.Lstat(path) // Not Stat, which would follow a symlink out of the directory
 	if err != nil {
-		log.Printf("CRITICAL: Could not determine absolute path for base directory '%s': %v", baseDir, err)
-		return false, fmt.Errorf("internal server configuration error (base dir)")
+		return "", err
 	}
-
-	absTargetPath, err := filepath.Abs(targetPath)
-	if err != nil {
-		// Don't log targetPath directly here if it might be malicious
-		log.Printf("WARN: Could not determine absolute path for target path during validation: %v", err)
-		return false, fmt.Errorf("invalid target path generated")
+	if !info.Mode().IsRegular() {
+		return "", errNotRegularFile
 	}
-
-	// Check if the absolute target path starts with the absolute base directory path followed by a separator,
-	// or if the path is exactly the base directory (less likely for files but included for completeness).
-	if !strings.HasPrefix(absTargetPath, absBaseDir+string(os.PathSeparator)) && absTargetPath != absBaseDir {
-		log.Printf("WARN: Security check failed: Path '%s' is outside of base directory '%s'.", absTargetPath, absBaseDir)
-		return false, nil // Path is outside, but not necessarily an error state, just fails the check.
-	}
-
-	return true, nil
+	return path, nil
 }
 
-func resolveAndValidateSubPath(baseDirConfig string, relativeSubPath string) (string, error) {
-	// Resolve base directory
-	absBaseDir, err := filepath.Abs(baseDirConfig)
-	if err != nil {
-		log.Printf("CRITICAL: Could not determine absolute path for base directory '%s': %v", baseDirConfig, err)
-		// Use a generic error message to avoid leaking internal paths
-		return "", fmt.Errorf("internal server configuration error (base dir)")
-	}
-
-	// Clean and resolve the full path for the subpath
-	cleanSubPath := filepath.Clean(relativeSubPath)
-	absSubPath, err := filepath.Abs(filepath.Join(absBaseDir, cleanSubPath))
-	if err != nil {
-		log.Printf("WARN: Could not determine absolute path for subpath '%s' within base '%s': %v", relativeSubPath, baseDirConfig, err)
-		return "", fmt.Errorf("invalid file path generated")
-	}
-
-	// Ensure the resolved path is within the base directory
-	if !strings.HasPrefix(absSubPath, absBaseDir) {
-		log.Printf("SECURITY: Path traversal attempt detected. Subpath: '%s', Base: '%s'", relativeSubPath, baseDirConfig)
-		return "", fmt.Errorf("invalid file path: access outside allowed directory")
-	}
-	// Security check: Ensure the final path is strictly within the intended base directory.
-	// Check if the path starts with the base directory followed by a path separator,
-	// or if the path is exactly the base directory (for cases where relativeSubPath might be "." or empty, though handled elsewhere).
-	relPath, err := filepath.Rel(absBaseDir, absSubPath)
-	if err != nil || strings.HasPrefix(relPath, "..") || filepath.IsAbs(relPath) {
-		log.Printf("WARN: Invalid path detected (outside designated directory): Subpath='%s', Resolved='%s', BaseDir='%s'.",
-			relativeSubPath, absSubPath, absBaseDir)
-		return "", fmt.Errorf("invalid file path generated (security check failed)")
-	}
-
-	return absSubPath, nil
-}
-
-func (h *Handler) resolveAndValidatePaths(baseFileName, targetFormat, conversionID string) (absInputPath, absOutputPath string, err error) {
-	// Generate relative filenames using conversionID for uniqueness
-	fileNameWithoutExt := strings.TrimSuffix(baseFileName, filepath.Ext(baseFileName))
-	inputFileName := conversion.InputFileName(conversionID, baseFileName)
+// jobPaths returns the paths of the input and output of a job. fileName must be sanitized, so
+// that both are in their directories.
+func (h *Handler) jobPaths(fileName, targetFormat, conversionID string) (inputPath, outputPath string) {
+	inputPath = filepath.Join(h.Config.UploadsDir, conversion.InputFileName(conversionID, fileName))
 	// The first 8 characters of the UUID keep output names short and collisions very unlikely
-	shortID := conversionID[:8]
-	outputFileName := fmt.Sprintf("%s-%s.%s", fileNameWithoutExt, shortID, targetFormat)
-
-	// Resolve and validate input path
-	absInputPath, err = resolveAndValidateSubPath(h.Config.UploadsDir, inputFileName)
-	if err != nil {
-		log.Printf("WARN: Input path validation failed for '%s': %v", inputFileName, err)
-		return "", "", fmt.Errorf("invalid input file path generated: %w", err)
-	}
-
-	// Resolve and validate output path
-	absOutputPath, err = resolveAndValidateSubPath(h.Config.ConvertedDir, outputFileName)
-	if err != nil {
-		log.Printf("WARN: Output path validation failed for '%s': %v", outputFileName, err)
-		return "", "", fmt.Errorf("invalid output file path generated: %w", err)
-	}
-
-	return absInputPath, absOutputPath, nil
-}
-
-func (h *Handler) resolveAndValidateConvertedFilePath(r *http.Request, urlPrefix string) (absFilePath, filename string, err error) {
-	filename = strings.TrimPrefix(r.URL.Path, urlPrefix)
-	// Basic filename validation (prevent directory traversal, empty names, etc.)
-	if filename == "" || strings.Contains(filename, "..") || strings.ContainsAny(filename, "/\\") {
-		log.Printf("WARN: Invalid filename requested via URL %s: %s", r.URL.Path, filename)
-		return "", "", fmt.Errorf("invalid filename")
-	}
-
-	// Resolve and validate the path using the helper
-	absFilePath, err = resolveAndValidateSubPath(h.Config.ConvertedDir, filename)
-	if err != nil {
-		log.Printf("WARN: Converted file path validation failed for filename '%s' from URL '%s': %v", filename, r.URL.Path, err)
-		// Map the generic helper error to a more context-specific one for the user.
-		if strings.Contains(err.Error(), "security check failed") || strings.Contains(err.Error(), "invalid file path generated") {
-			return "", "", fmt.Errorf("invalid filename")
-		}
-		if strings.Contains(err.Error(), "internal server configuration error") {
-			return "", "", fmt.Errorf("internal server configuration error")
-		}
-		return "", "", fmt.Errorf("failed to validate file path: %w", err)
-	}
-
-	return absFilePath, filename, nil
-}
-
-// validateFileSafety performs security validations for file operations:
-// 1. Checks if the path is within the allowed base directory
-// 2. Ensures the path exists and is a regular file (not a directory or symlink)
-// Returns the file info if validation passes, along with an error explaining any failure
-func (h *Handler) validateFileSafety(baseDir, filePath, operationContext string) (os.FileInfo, error) {
-	// 1. First verify the path is within the allowed directory
-	validPath, validationErr := isPathWithinBase(baseDir, filePath)
-	if validationErr != nil {
-		log.Printf("SECURITY [%s]: Validation error for file operation - %s: %v",
-			operationContext, filePath, validationErr)
-		return nil, fmt.Errorf("internal server error")
-	}
-
-	if !validPath {
-		log.Printf("SECURITY [%s]: Rejected file operation - path outside allowed directory: %s",
-			operationContext, filePath)
-		return nil, fmt.Errorf("invalid file path")
-	}
-
-	// 2. Check that the path exists and is a regular file (not a symlink or directory)
-	fileInfo, err := os.Lstat(filePath) // Lstat doesn't follow symlinks
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil, fmt.Errorf("file not found")
-		}
-		log.Printf("ERROR [%s]: Cannot stat file for operation - %s: %v",
-			operationContext, filePath, err)
-		return nil, fmt.Errorf("error accessing file")
-	}
-
-	// Ensure it's a regular file
-	if !fileInfo.Mode().IsRegular() {
-		log.Printf("SECURITY [%s]: Rejected file operation - not a regular file: %s",
-			operationContext, filePath)
-		return nil, fmt.Errorf("invalid file type")
-	}
-
-	return fileInfo, nil
-}
-
-// safeRemoveFile safely removes a file after performing security validations
-// Returns true if removal was successful or the file didn't exist, false otherwise
-func (h *Handler) safeRemoveFile(baseDir, filePath, operationContext string) bool {
-	_, err := h.validateFileSafety(baseDir, filePath, operationContext)
-	if err != nil {
-		if err.Error() == "file not found" {
-			// File doesn't exist anyway, so removal is "successful"
-			return true
-		}
-		// All other validation errors indicate failure
-		return false
-	}
-
-	// All validations passed, proceed with removal
-	if err := os.Remove(filePath); err != nil {
-		log.Printf("ERROR [%s]: Failed to remove file %s: %v",
-			operationContext, filePath, err)
-		return false
-	}
-
-	return true
-}
-
-// safeAccessFile validates a file for safe download
-// Returns the file info if the file is safe to access, or an error if not
-func (h *Handler) safeAccessFile(baseDir, filePath, operationContext string) (os.FileInfo, error) {
-	// Simply delegate to the common validation function - it already does everything we need
-	return h.validateFileSafety(baseDir, filePath, operationContext)
+	outputName := fmt.Sprintf("%s-%s.%s", strings.TrimSuffix(fileName, filepath.Ext(fileName)), conversionID[:8], targetFormat)
+	return inputPath, filepath.Join(h.Config.ConvertedDir, outputName)
 }
 
 func (h *Handler) ConvertFromDriveHandler(w http.ResponseWriter, r *http.Request) {
@@ -383,13 +234,7 @@ func (h *Handler) ConvertFromDriveHandler(w http.ResponseWriter, r *http.Request
 	// Generate a unique Conversion ID using UUID
 	conversionID := uuid.NewString()
 
-	// --- Resolve and Validate Paths ---
-	uploadedFilePath, outputFilePath, err := h.resolveAndValidatePaths(sanitizedBaseName, request.TargetFormat, conversionID)
-	if err != nil {
-		h.sendErrorResponse(w, err.Error(), http.StatusBadRequest)
-		return
-	}
-	// --- End Path Resolution ---
+	uploadedFilePath, outputFilePath := h.jobPaths(sanitizedBaseName, request.TargetFormat, conversionID)
 
 	job := conversion.Job{
 		ID:           conversionID,
@@ -507,13 +352,7 @@ func (h *Handler) UploadConvertHandler(w http.ResponseWriter, r *http.Request) {
 		log.Printf("WARN: Sanitized filename was empty for original '%s', using fallback: %s", originalFileName, sanitizedBaseName)
 	}
 
-	// --- Resolve and Validate Paths ---
-	uploadedFilePath, outputFilePath, err := h.resolveAndValidatePaths(sanitizedBaseName, targetFormat, conversionID)
-	if err != nil {
-		h.sendErrorResponse(w, err.Error(), http.StatusBadRequest)
-		return
-	}
-	// --- End Path Resolution ---
+	uploadedFilePath, outputFilePath := h.jobPaths(sanitizedBaseName, targetFormat, conversionID)
 
 	// --- Save the uploaded file ---
 	log.Printf("Saving uploaded file for job %s: %s -> %s", conversionID, originalFileName, uploadedFilePath)
@@ -535,8 +374,7 @@ func (h *Handler) UploadConvertHandler(w http.ResponseWriter, r *http.Request) {
 	written, err := io.Copy(outFile, limitedReader)
 	if err != nil {
 		// Clean up partially written file
-		// Replace with safe file removal
-		h.safeRemoveFile(h.Config.UploadsDir, uploadedFilePath, fmt.Sprintf("job %s", conversionID))
+		filestore.Remove(uploadedFilePath)
 
 		errMsg := fmt.Sprintf("Failed to save uploaded file: %v", err)
 		log.Printf("ERROR [job %s]: %s", conversionID, errMsg)
@@ -547,8 +385,7 @@ func (h *Handler) UploadConvertHandler(w http.ResponseWriter, r *http.Request) {
 	// Check if the limit was hit during copy
 	if limitedReader.N <= 0 {
 		// Clean up oversized file
-		// Replace with safe file removal
-		h.safeRemoveFile(h.Config.UploadsDir, uploadedFilePath, fmt.Sprintf("job %s", conversionID))
+		filestore.Remove(uploadedFilePath)
 
 		h.sendErrorResponse(w, fmt.Sprintf("Upload failed: File exceeds maximum allowed size (%d MB)", h.Config.MaxFileSize/(1024*1024)), http.StatusRequestEntityTooLarge)
 		return
@@ -567,7 +404,7 @@ func (h *Handler) UploadConvertHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := place.Enqueue(job); err != nil {
 		// Attempt to remove the saved uploaded file
-		h.safeRemoveFile(h.Config.UploadsDir, uploadedFilePath, fmt.Sprintf("job %s", conversionID))
+		filestore.Remove(uploadedFilePath)
 		h.sendQueueError(w, err)
 		return
 	}
@@ -609,42 +446,30 @@ func (h *Handler) StatusHandler(w http.ResponseWriter, r *http.Request) {
 
 // DownloadHandler serves the converted file.
 func (h *Handler) DownloadHandler(w http.ResponseWriter, r *http.Request) {
-	filePath, filename, err := h.resolveAndValidateConvertedFilePath(r, RouteDownload)
+	filename := strings.TrimPrefix(r.URL.Path, RouteDownload)
+	path, err := h.convertedFile(filename)
 	if err != nil {
-		if err.Error() == "internal server configuration error" {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-		} else {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-		}
-		return
-	}
-
-	fileInfo, err := h.safeAccessFile(h.Config.ConvertedDir, filePath, fmt.Sprintf("download %s", filename))
-	if err != nil {
-		// Handle different error types with appropriate status codes
-		switch err.Error() {
-		case "file not found":
-			log.Printf("WARN: Requested download file not found: %s", filePath)
-			http.Error(w, "File not found", http.StatusNotFound)
-		case "invalid file path", "invalid file type":
-			log.Printf("WARN: Invalid file requested for download: %s", filePath)
+		log.Printf("WARN: Cannot serve %q: %v", filename, err)
+		switch {
+		case errors.Is(err, errInvalidFilename):
+			http.Error(w, "invalid filename", http.StatusBadRequest)
+		case errors.Is(err, errNotRegularFile):
 			http.Error(w, "Invalid file request", http.StatusBadRequest)
+		case errors.Is(err, fs.ErrNotExist):
+			http.Error(w, "File not found", http.StatusNotFound)
 		default:
-			log.Printf("ERROR: Error stating download file %s: %v", filePath, err)
 			http.Error(w, "Internal server error", http.StatusInternalServerError)
 		}
 		return
 	}
 
-	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=\"%s\"", filename))
 	contentType, ok := conversion.MediaType(strings.ToLower(strings.TrimPrefix(filepath.Ext(filename), ".")))
 	if !ok {
 		contentType = "application/octet-stream"
 	}
 	w.Header().Set("Content-Type", contentType)
-	w.Header().Set("Content-Length", strconv.FormatInt(fileInfo.Size(), 10))
-
-	http.ServeFile(w, r, filePath)
+	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=\"%s\"", filename))
+	http.ServeFile(w, r, path)
 }
 
 // ListFilesHandler returns a list of available converted files.
@@ -698,24 +523,23 @@ func (h *Handler) DeleteFileHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	filePath, filename, err := h.resolveAndValidateConvertedFilePath(r, RouteDeleteFile)
-	if err != nil {
-		if err.Error() == "internal server configuration error" {
-			h.sendErrorResponse(w, err.Error(), http.StatusInternalServerError)
-			return
-		} else {
-			h.sendErrorResponse(w, err.Error(), http.StatusBadRequest)
-			return
-		}
+	filename := strings.TrimPrefix(r.URL.Path, RouteDeleteFile)
+	path, err := h.convertedFile(filename)
+	if err == nil {
+		err = os.Remove(path)
 	}
-
-	// Replace direct os.Remove with safe version
-	if !h.safeRemoveFile(h.Config.ConvertedDir, filePath, fmt.Sprintf("delete %s", filename)) {
+	switch {
+	case err == nil:
+		log.Printf("Deleted file: %s", path)
+	case errors.Is(err, fs.ErrNotExist): // Then there is nothing left to do
+	case errors.Is(err, errInvalidFilename):
+		h.sendErrorResponse(w, "invalid filename", http.StatusBadRequest)
+		return
+	default:
+		log.Printf("ERROR: Failed to delete %q: %v", filename, err)
 		h.sendErrorResponse(w, "Failed to delete file", http.StatusInternalServerError)
 		return
 	}
-
-	log.Printf("Deleted file: %s", filePath)
 	h.sendJSONResponse(w, map[string]interface{}{"success": true, "message": fmt.Sprintf("File '%s' deleted successfully", filename)}, http.StatusOK)
 }
 

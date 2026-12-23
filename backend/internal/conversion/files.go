@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 
 	"github.com/gatanasi/video-converter/internal/constants"
+	"github.com/gatanasi/video-converter/internal/filestore"
 	"github.com/google/uuid"
 )
 
@@ -35,7 +36,7 @@ func RemoveLeftovers(uploadsDir, convertedDir string) {
 	for _, entry := range entries {
 		if entry.Type().IsRegular() && isInputFileName(entry.Name()) {
 			log.Printf("Removing %s, which an earlier run did not finish", entry.Name())
-			removeFile(filepath.Join(uploadsDir, entry.Name()))
+			filestore.Remove(filepath.Join(uploadsDir, entry.Name()))
 		}
 	}
 }
@@ -72,14 +73,8 @@ func moveFile(tempPath, path string) error {
 	}
 	_ = reserved.Close() // Nothing was written to it
 	if err := os.Rename(tempPath, path); err != nil {
-		removeFile(path)
+		filestore.Remove(path)
 		return err
 	}
 	return nil
-}
-
-func removeFile(path string) {
-	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		log.Printf("WARN: Failed to remove %s: %v", path, err)
-	}
 }

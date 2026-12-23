@@ -9,8 +9,8 @@ import (
 type Config struct {
 	Port                 string
 	MaxFileSize          int64
-	UploadsDir           string
-	ConvertedDir         string
+	UploadsDir           string // Absolute path
+	ConvertedDir         string // Absolute path
 	GoogleDriveAPIKey    string
 	WorkerCount          int
 	AllowedOrigins       []string

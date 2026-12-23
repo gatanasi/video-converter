@@ -2,7 +2,9 @@
 package filestore
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"log"
 	"os"
 	"path/filepath"
@@ -67,6 +69,13 @@ func SanitizeFilename(fileName string) string {
 
 func fallbackFilename() string {
 	return fmt.Sprintf("sanitized_fallback_%d", time.Now().UnixNano())
+}
+
+// Remove removes a file that may be gone already. A failure is only logged.
+func Remove(path string) {
+	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		log.Printf("WARN: Failed to remove %s: %v", path, err)
+	}
 }
 
 // CleanupOldFiles removes files older than maxAge from the specified directory
