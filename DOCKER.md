@@ -98,6 +98,10 @@ docker compose down -v
 docker compose up -d
 ```
 
+### Unfinished Videos
+
+A video appears in `converted/` only when it is complete. Until then, it is in `converted/.tmp/`. When the container starts, it removes what an interrupted run left there and in `uploads/`.
+
 ### View Container Logs
 ```bash
 docker compose logs -f video-converter
