@@ -186,15 +186,29 @@ func (h *Handler) convertedFile(filename string) (string, error) {
 	return path, nil
 }
 
-// jobPaths returns the paths of the input and output of a job. fileName must be sanitized, so
-// that both are in their directories.
-func (h *Handler) jobPaths(fileName, targetFormat, conversionID string) (inputPath, outputPath string) {
-	inputPath = filepath.Join(h.Config.UploadsDir, conversion.InputFileName(conversionID, fileName))
+// startConversion queues a job and answers the request, with message if that worked. The caller
+// describes the job except for its output, which is named after the sanitized fileName. If the
+// result is false, the input still belongs to the caller.
+func (h *Handler) startConversion(w http.ResponseWriter, job conversion.Job, fileName string, enqueue func(conversion.Job) error, message string) bool {
+	if _, ok := conversion.MediaType(job.TargetFormat); !ok {
+		h.sendErrorResponse(w, "Invalid target format specified", http.StatusBadRequest)
+		return false
+	}
+
 	// The first 8 characters of the UUID keep output names short and collisions very unlikely
-	outputName := fmt.Sprintf("%s-%s.%s", strings.TrimSuffix(fileName, filepath.Ext(fileName)), conversionID[:8], targetFormat)
-	return inputPath, filepath.Join(h.Config.ConvertedDir, outputName)
+	outputName := fmt.Sprintf("%s-%s.%s", strings.TrimSuffix(fileName, filepath.Ext(fileName)), job.ID[:8], job.TargetFormat)
+	job.OutputPath = filepath.Join(h.Config.ConvertedDir, outputName)
+
+	if err := enqueue(job); err != nil {
+		h.sendQueueError(w, err)
+		return false
+	}
+	log.Printf("Job %s queued (File: %s)", job.ID, filepath.Base(job.InputPath))
+	h.sendJSONResponse(w, models.ConversionResponse{Success: true, Message: message, ConversionID: job.ID}, http.StatusAccepted)
+	return true
 }
 
+// ConvertFromDriveHandler queues the conversion of a Google Drive file. A worker downloads it.
 func (h *Handler) ConvertFromDriveHandler(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		h.sendErrorResponse(w, "Method not allowed", http.StatusMethodNotAllowed)
@@ -219,47 +233,19 @@ func (h *Handler) ConvertFromDriveHandler(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	if _, ok := conversion.MediaType(request.TargetFormat); !ok {
-		h.sendErrorResponse(w, "Invalid target format specified", http.StatusBadRequest)
-		return
-	}
-
-	qualitySetting := conversion.ResolveQualitySetting(request.Quality)
-
-	sanitizedBaseName := filestore.SanitizeFilename(request.FileName)
-	if sanitizedBaseName == "" {
-		sanitizedBaseName = fmt.Sprintf("gdrive-video-%s", request.FileID) // Fallback
-	}
-
-	// Generate a unique Conversion ID using UUID
-	conversionID := uuid.NewString()
-
-	uploadedFilePath, outputFilePath := h.jobPaths(sanitizedBaseName, request.TargetFormat, conversionID)
-
-	job := conversion.Job{
-		ID:           conversionID,
-		InputPath:    uploadedFilePath,
-		OutputPath:   outputFilePath,
+	id := uuid.NewString()
+	fileName := filestore.SanitizeFilename(request.FileName)
+	h.startConversion(w, conversion.Job{
+		ID:           id,
+		InputPath:    filepath.Join(h.Config.UploadsDir, conversion.InputFileName(id, fileName)),
 		TargetFormat: request.TargetFormat,
-		Quality:      qualitySetting,
+		Quality:      conversion.ResolveQualitySetting(request.Quality),
 		ReverseVideo: request.ReverseVideo,
 		RemoveSound:  request.RemoveSound,
 		Download: func(ctx context.Context, path string) error {
 			return h.Drive.DownloadFile(ctx, request.FileID, path, h.Config.MaxFileSize)
 		},
-	}
-	if err := h.Store.Enqueue(job); err != nil {
-		h.sendQueueError(w, err)
-		return
-	}
-	log.Printf("Job %s queued (Drive file ID: %s)", conversionID, request.FileID)
-
-	response := models.ConversionResponse{
-		Success:      true,
-		Message:      "Conversion job queued successfully",
-		ConversionID: conversionID,
-	}
-	h.sendJSONResponse(w, response, http.StatusAccepted)
+	}, fileName, h.Store.Enqueue, "Conversion job queued successfully")
 }
 
 // UploadConvertHandler handles requests to upload a video file and convert it.
@@ -322,40 +308,17 @@ func (h *Handler) UploadConvertHandler(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 
-	// Get conversion options from form values
-	targetFormat := r.FormValue("targetFormat")
-	reverseVideoStr := r.FormValue("reverseVideo")
-	removeSoundStr := r.FormValue("removeSound")
-	qualityStr := r.FormValue("quality")
-
-	if targetFormat == "" {
+	if r.FormValue("targetFormat") == "" {
 		h.sendErrorResponse(w, "Missing required field: targetFormat", http.StatusBadRequest)
 		return
 	}
-	if _, ok := conversion.MediaType(targetFormat); !ok {
-		h.sendErrorResponse(w, "Invalid target format specified", http.StatusBadRequest)
-		return
-	}
 
-	reverseVideo := reverseVideoStr == "true"
-	removeSound := removeSoundStr == "true"
-	qualitySetting := conversion.ResolveQualitySetting(qualityStr)
-
-	// --- Prepare file paths and job details ---
-	originalFileName := filepath.Base(handler.Filename)
-	sanitizedBaseName := filestore.SanitizeFilename(originalFileName)
-	// Generate a unique Conversion ID using UUID
 	conversionID := uuid.NewString()
-	if sanitizedBaseName == "" {
-		// Use the generated conversionID for a unique fallback name
-		sanitizedBaseName = fmt.Sprintf("upload-%s", conversionID)
-		log.Printf("WARN: Sanitized filename was empty for original '%s', using fallback: %s", originalFileName, sanitizedBaseName)
-	}
-
-	uploadedFilePath, outputFilePath := h.jobPaths(sanitizedBaseName, targetFormat, conversionID)
+	fileName := filestore.SanitizeFilename(handler.Filename)
+	uploadedFilePath := filepath.Join(h.Config.UploadsDir, conversion.InputFileName(conversionID, fileName))
 
 	// --- Save the uploaded file ---
-	log.Printf("Saving uploaded file for job %s: %s -> %s", conversionID, originalFileName, uploadedFilePath)
+	log.Printf("Saving uploaded file for job %s: %s -> %s", conversionID, handler.Filename, uploadedFilePath)
 	outFile, err := os.Create(uploadedFilePath)
 	if err != nil {
 		errMsg := fmt.Sprintf("Failed to create file for saving upload: %v", err)
@@ -390,32 +353,19 @@ func (h *Handler) UploadConvertHandler(w http.ResponseWriter, r *http.Request) {
 		h.sendErrorResponse(w, fmt.Sprintf("Upload failed: File exceeds maximum allowed size (%d MB)", h.Config.MaxFileSize/(1024*1024)), http.StatusRequestEntityTooLarge)
 		return
 	}
-	log.Printf("Successfully saved %s for job %s from upload %s", utils.FormatBytesToMB(written), conversionID, originalFileName)
+	log.Printf("Successfully saved %s for job %s from upload %s", utils.FormatBytesToMB(written), conversionID, handler.Filename)
 
-	// --- Queue the conversion job ---
-	job := conversion.Job{
+	queued := h.startConversion(w, conversion.Job{
 		ID:           conversionID,
 		InputPath:    uploadedFilePath,
-		OutputPath:   outputFilePath,
-		TargetFormat: targetFormat,
-		Quality:      qualitySetting,
-		ReverseVideo: reverseVideo,
-		RemoveSound:  removeSound,
-	}
-	if err := place.Enqueue(job); err != nil {
-		// Attempt to remove the saved uploaded file
+		TargetFormat: r.FormValue("targetFormat"),
+		Quality:      conversion.ResolveQualitySetting(r.FormValue("quality")),
+		ReverseVideo: r.FormValue("reverseVideo") == "true",
+		RemoveSound:  r.FormValue("removeSound") == "true",
+	}, fileName, place.Enqueue, "Upload successful, conversion job queued")
+	if !queued {
 		filestore.Remove(uploadedFilePath)
-		h.sendQueueError(w, err)
-		return
 	}
-	log.Printf("Job %s queued (File: %s)", conversionID, filepath.Base(uploadedFilePath))
-
-	response := models.ConversionResponse{
-		Success:      true,
-		Message:      "Upload successful, conversion job queued",
-		ConversionID: conversionID,
-	}
-	h.sendJSONResponse(w, response, http.StatusAccepted)
 }
 
 // sendQueueError tells the client why its job was not accepted.
