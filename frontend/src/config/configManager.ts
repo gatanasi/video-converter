@@ -1,7 +1,23 @@
+import apiService from '../api/apiService.js';
+import { ServerConfig } from '../types';
+
 /**
- * Configuration Manager - Provides utility functions related to configuration, like parsing IDs.
+ * Configuration Manager - Holds the settings of the server and parses IDs that the user enters.
  */
 class ConfigManager {
+    private serverConfig?: ServerConfig;
+
+    /** Get the current settings of the server. */
+    async loadServerConfig(): Promise<ServerConfig> {
+        this.serverConfig = await apiService.getServerConfig();
+        return this.serverConfig;
+    }
+
+    /** The largest video that can be uploaded, or undefined while the server has not told it. */
+    get maxUploadSizeBytes(): number | undefined {
+        return this.serverConfig?.maxUploadSizeBytes;
+    }
+
     /**
      * Extract Google Drive folder ID from a URL or ID string.
      * @param {String} input - Google Drive folder ID or URL.

@@ -1,6 +1,7 @@
 import { loadPage, stubPreview } from '../test/loadPage';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { UploadSourceComponent } from './uploadSourceComponent';
+import configManager from '../config/configManager';
 
 describe('UploadSourceComponent', () => {
     let source: UploadSourceComponent;
@@ -65,6 +66,20 @@ describe('UploadSourceComponent', () => {
         expect(URL.revokeObjectURL).not.toHaveBeenCalled();
         container.querySelector('button')!.click();
         expect(document.getElementById('source-messages')?.textContent).toBe('');
+    });
+
+    it('refuses a file that the server would refuse for its size', () => {
+        vi.spyOn(configManager, 'maxUploadSizeBytes', 'get').mockReturnValue(1536);
+        const largest = new File(['x'.repeat(1536)], 'largest.mkv');
+        choose(largest);
+        expect(source.file).toBe(largest);
+        for (const add of [choose, drop]) {
+            add(new File(['x'.repeat(1537)], 'movie.mkv'));
+            expect(source.file).toBe(largest);
+            const message = document.querySelector('#source-messages [role=alert]')?.textContent;
+            expect(message).toContain('movie.mkv');
+            expect(message).toContain('1.5 KB');
+        }
     });
 
     it('keeps unknown formats available for conversion without creating a browser URL', () => {

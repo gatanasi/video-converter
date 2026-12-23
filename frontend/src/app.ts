@@ -336,8 +336,11 @@ export class App {
             return;
         }
 
-        const options: ConversionOptions = this.conversionFormComponent.getConversionOptions();
         const file = this.uploadSource.file;
+        // The limit may have arrived after the file was chosen
+        if (this.uploadSource.refuseTooLarge(file)) return;
+
+        const options: ConversionOptions = this.conversionFormComponent.getConversionOptions();
         const failureSummary = `Upload of ${file.name} failed.`;
 
         // Show and reset progress bar
@@ -400,7 +403,7 @@ export class App {
         const request = this.driveRequest;
         const isStale = () => request !== this.driveRequest || this.folderIdInput.value !== '';
         try {
-            const { defaultDriveFolderId } = await apiService.getServerConfig();
+            const { defaultDriveFolderId } = await configManager.loadServerConfig();
             if (isStale()) return;
             this.folderIdInput.value = defaultDriveFolderId;
             if (reason === 'reset') {
