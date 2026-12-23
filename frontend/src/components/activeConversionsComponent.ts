@@ -3,7 +3,7 @@ import apiService from '../api/apiService.js';
 import { ConversionState, ConversionStatus, ActiveConversionsContainer, ConversionQuality } from '../types';
 
 const POLL_INTERVAL = 2000;
-const REMOVAL_DELAY = 10000; // Delay before removing completed/failed items (ms)
+const REMOVAL_DELAY = 10000; // Delay before removing completed items (ms)
 const ABORT_REMOVAL_DELAY = 5000; // Shorter delay for aborted items
 
 /** What a row says about its conversion. A running conversion shows its percentage instead. */
@@ -17,9 +17,10 @@ const STATE_LABELS: Record<Exclude<ConversionState, 'running'>, string> = {
 };
 
 interface TrackedConversion {
+    fileName: string;
     element: HTMLElement;
-    abortButton: HTMLButtonElement;
-    ended: boolean;
+    button: HTMLButtonElement; // Aborts the conversion, or dismisses its row after the end
+    ended: boolean; // Nothing about the conversion changes any more
 }
 
 /**
@@ -128,7 +129,7 @@ export class ActiveConversionsComponent {
 
         const header = document.createElement('h2');
         header.className = 'section-title';
-        header.textContent = 'Running conversions';
+        header.textContent = 'Conversions';
         this.container.appendChild(header);
 
         this.progressContainer = document.createElement('div');
@@ -158,12 +159,11 @@ export class ActiveConversionsComponent {
         if (status.state === 'done') {
             this.addDownloadLink(element, status);
             this.onConversionComplete?.(); // Notify app (e.g., refresh file list)
-            this.endConversion(status.id, REMOVAL_DELAY);
+            this.removeLater(status.id, REMOVAL_DELAY);
         } else if (status.state === 'failed') {
-            this.addNote(element, status.error || 'Unknown error');
-            this.endConversion(status.id, REMOVAL_DELAY);
+            this.showProblem(conversion, status.error || 'Unknown error');
         } else if (status.state === 'aborted') {
-            this.endConversion(status.id, ABORT_REMOVAL_DELAY);
+            this.removeLater(status.id, ABORT_REMOVAL_DELAY);
         }
     }
 
@@ -175,30 +175,35 @@ export class ActiveConversionsComponent {
         const { element } = conversion;
         element.dataset.state = 'forgotten';
         setLiveText(element.querySelector<HTMLElement>('.multi-progress-percent')!, 'Ended');
-        this.addNote(element, 'The result is not known any more. If the conversion worked, the video is in the Library.');
+        this.showProblem(conversion, 'The result is not known any more. If the conversion worked, the video is in the Library.');
         this.onConversionComplete?.();
-        this.endConversion(conversionId, REMOVAL_DELAY);
     }
 
-    /** Nothing about a conversion changes after its end. Its row goes away after a while. */
-    private endConversion(conversionId: string, delay: number): void {
+    /** The conversion ended as expected, so its row goes away by itself. */
+    private removeLater(conversionId: string, delay: number): void {
         const conversion = this.activeConversions.get(conversionId)!;
         conversion.ended = true;
-        conversion.abortButton.remove();
+        conversion.button.remove();
         window.setTimeout(() => this.removeConversionItem(conversionId), delay);
+    }
+
+    /** The user may be away when a conversion fails, so its row stays until it is dismissed. */
+    private showProblem(conversion: TrackedConversion, text: string): void {
+        conversion.ended = true;
+        const message = document.createElement('div');
+        message.className = 'multi-progress-error';
+        message.textContent = text;
+        conversion.element.appendChild(message);
+
+        conversion.button.title = 'Dismiss';
+        conversion.button.setAttribute('aria-label', `Dismiss ${conversion.fileName}`);
+        conversion.button.disabled = false;
     }
 
     private removeConversionItem(conversionId: string): void {
         this.activeConversions.get(conversionId)?.element.remove();
         this.activeConversions.delete(conversionId);
         this.updateVisibility();
-    }
-
-    private addNote(element: HTMLElement, text: string): void {
-        const note = document.createElement('div');
-        note.className = 'multi-progress-error';
-        note.textContent = text;
-        element.appendChild(note);
     }
 
     private addConversionItem(status: ConversionStatus): TrackedConversion {
@@ -211,17 +216,20 @@ export class ActiveConversionsComponent {
         const element = createProgressItem(`${nameWithoutExtension} → ${status.format.toUpperCase()}${qualitySuffix}`);
         element.dataset.id = status.id;
 
-        const abortButton = document.createElement('button');
-        abortButton.className = 'abort-button';
-        abortButton.type = 'button';
-        abortButton.innerHTML = '×';
-        abortButton.title = 'Abort conversion';
-        abortButton.setAttribute('aria-label', `Abort conversion of ${fileName}`);
-        abortButton.addEventListener('click', () => this.abortConversion(status.id));
-        element.appendChild(abortButton);
+        const button = document.createElement('button');
+        button.className = 'abort-button';
+        button.type = 'button';
+        button.innerHTML = '×';
+        button.title = 'Abort conversion';
+        button.setAttribute('aria-label', `Abort conversion of ${fileName}`);
+        element.appendChild(button);
         this.progressContainer.appendChild(element);
 
-        const conversion = { element, abortButton, ended: false };
+        const conversion: TrackedConversion = { fileName, element, button, ended: false };
+        button.addEventListener('click', () => {
+            if (conversion.ended) this.removeConversionItem(status.id);
+            else void this.abortConversion(status.id, button);
+        });
         this.activeConversions.set(status.id, conversion);
         this.updateVisibility();
         return conversion;
@@ -249,15 +257,14 @@ export class ActiveConversionsComponent {
     }
 
     /** Only asks the server. The row changes when the new state arrives. */
-    private async abortConversion(conversionId: string): Promise<void> {
-        const { abortButton } = this.activeConversions.get(conversionId)!;
-        abortButton.disabled = true;
+    private async abortConversion(conversionId: string, button: HTMLButtonElement): Promise<void> {
+        button.disabled = true;
         try {
             await apiService.abortConversion(conversionId);
         } catch (error: unknown) {
             console.error('Error aborting conversion:', error);
             showMessage(this.messageContainer, `Failed to abort conversion: ${getErrorMessage(error)}`, 'error');
-            abortButton.disabled = false;
+            button.disabled = false;
         }
     }
 
