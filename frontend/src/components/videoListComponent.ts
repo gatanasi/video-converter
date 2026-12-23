@@ -126,12 +126,12 @@ export class VideoListComponent {
 
         row.innerHTML = `
             <td class="video-select">
-                <input type="checkbox" class="video-checkbox" data-id="${video.id}"
+                <input type="checkbox" class="video-checkbox" data-id="${escapeHtml(video.id)}"
                     aria-label="Select ${safeName}">
             </td>
             <td class="video-name" title="${safeName}">${safeName}</td>
             <td class="video-size cell-muted">${sizeFormatted}</td>
-            <td class="video-type cell-muted">${mimeTypeShort}</td>
+            <td class="video-type cell-muted">${escapeHtml(mimeTypeShort)}</td>
             <td class="video-date cell-muted">${formattedDate}</td>
         `;
 

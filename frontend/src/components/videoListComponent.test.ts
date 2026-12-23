@@ -54,6 +54,23 @@ describe('VideoListComponent', () => {
         expect(checkbox.getAttribute('aria-label')).toBe('Select <img src=x onerror=alert(1)>.mp4');
     });
 
+    it('escapes video ids and MIME types from Drive metadata', () => {
+        const malicious: Video = {
+            id: 'x" onmouseover="alert(1)',
+            name: 'clip.mp4',
+            mimeType: 'video/<img src=x onerror=alert(1)>',
+        };
+        component.displayVideos([malicious]);
+
+        const typeCell = container.querySelector('tbody .video-type')!;
+        expect(typeCell.textContent).toBe('<img src=x onerror=alert(1)>');
+        expect(typeCell.querySelector('img')).toBeNull();
+
+        const checkbox = container.querySelector<HTMLInputElement>('tbody .video-checkbox')!;
+        expect(checkbox.dataset.id).toBe(malicious.id);
+        expect(checkbox.hasAttribute('onmouseover')).toBe(false);
+    });
+
     it('shows an empty message when a loaded folder has no videos', () => {
         component.displayVideos([]);
         expect(container.querySelector('.empty-message')?.textContent).toContain('No videos found');
