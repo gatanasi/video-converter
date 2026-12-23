@@ -13,7 +13,7 @@ This document describes the comprehensive test suite for the video converter bac
 
 ## Test Framework
 
-- **Framework**: [testify](https://github.com/stretchr/testify) v1.11.1 for `assert`/`require`
+- **Framework**: [testify](https://github.com/stretchr/testify) v1.12.1 for `assert`/`require`
 - **Pattern**: Table-driven tests plus focused helpers; no testify suite dependency
 - **Environment**: Each handler test constructs fresh temp directories, config, store, and converter instances
 
@@ -54,7 +54,7 @@ This document describes the comprehensive test suite for the video converter bac
 
 - Validates required fields and the file ID, and restricts target format to `mp4` or `mov`
 - Unknown quality names are logged, defaulting to safe presets
-- `convert_options_test.go` checks that uploads and Drive requests treat options and file names alike
+- `convert_options_test.go` checks that uploads and Drive requests treat options, file names and the memory limit for reversed videos alike. Whatever the name of the video is, the result can be downloaded and deleted
 - Responds 202 before the file is downloaded. A worker downloads it, and the conversion status reports a failure
 - With a full queue or during shutdown, responds 503
 
@@ -81,6 +81,16 @@ Tests point `Handler.Drive.BaseURL` at an `httptest` server (see `useFakeDrive`)
 - Clients get a short message without paths of the server or addresses. The cause is in the log (`error_messages_test.go`)
 - A failed conversion shows the last line that `ffmpeg` wrote, unless it names a file
 
+## Test Coverage of Other Packages
+
+- `config`: directories are absolute, and `WORKER_COUNT` and `REVERSE_MEMORY_LIMIT_MB` use their defaults when they are missing or invalid
+- `middleware`: the CORS rules, for normal and preflight requests. The server's own page may always use the API, other pages only if `ALLOWED_ORIGINS` lists them
+- `filestore`: names of saved files are safe and never contain `..`, incomplete files are removed, old files are cleaned up
+- `drive`: the API key is only sent in a header, and the list leaves out videos that are in the trash
+- `conversion`: the states of a conversion, the event stream, shutdown and the FFmpeg arguments. Also:
+  - `threads_test.go` — the workers share the CPU cores
+  - `reverse_test.go` — the estimate of the memory that a reversed video needs, and that a video above the limit is refused before FFmpeg starts
+
 ## Test Patterns and Best Practices
 
 ### 1. Table-Driven Pattern
@@ -103,6 +113,9 @@ Coverage includes path sanitization, filename validation, and rejection of unsup
 ## Running the Tests
 
 ```bash
+# Run all tests, as CI does
+cd backend && go test -race -v ./...
+
 # Run all API tests
 cd backend && go test ./internal/api -v
 
@@ -121,7 +134,7 @@ cd backend && go test ./internal/api -race -v
 ```
 require (
     github.com/google/uuid v1.6.0
-    github.com/stretchr/testify v1.11.1
+    github.com/stretchr/testify v1.12.1
 )
 ```
 
@@ -131,4 +144,4 @@ require (
 - Relies on a shared helper for consistent handler setup
 - All file operations use temporary directories for safety
 - Tests are independent and can run in any order
-- No external dependencies required (mocked Google Drive calls)
+- Google Drive is never called. Some tests in `conversion` run the real `ffmpeg` and `ffprobe` on clips of 1 second. Without these programs they are skipped, but in CI they fail
