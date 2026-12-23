@@ -76,7 +76,8 @@ func TestConvert_OptionsReachFFmpeg(t *testing.T) {
 	}
 }
 
-// Whatever a video is called, its files stay in their directories, and their names are unique.
+// Whatever a video is called, its files stay in their directories, their names are unique, and the
+// result can be downloaded and deleted.
 func TestConvert_FileNames(t *testing.T) {
 	tests := []struct {
 		fileName string
@@ -89,6 +90,8 @@ func TestConvert_FileNames(t *testing.T) {
 		{`..\..\evil.mov`, "evil"},
 		{"-i.mov", "-i"},
 		{"$(rm x); 'é' \"q\".mov", "rm_x_q_"},
+		{"my..clip.mov", "my.clip"},
+		{"clip...mov", "clip"},
 	}
 
 	for _, tt := range tests {
@@ -109,6 +112,10 @@ func TestConvert_FileNames(t *testing.T) {
 				status := live.waitForSuccess(id)
 				assert.Equal(t, tt.wantName+"-"+id[:8]+".mp4", status.FileName)
 				live.requireStoredFiles(status.FileName)
+
+				assert.Equal(t, http.StatusOK, live.request(http.MethodGet, status.DownloadURL).Code)
+				assert.Equal(t, http.StatusOK, live.request(http.MethodDelete, RouteDeleteFile+status.FileName).Code)
+				live.requireStoredFiles()
 			})
 		}
 	}

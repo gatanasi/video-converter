@@ -19,6 +19,7 @@ import (
 var (
 	filenameSanitizeRegex   = regexp.MustCompile(`[^a-zA-Z0-9._-]+`)
 	multipleUnderscoreRegex = regexp.MustCompile(`_+`)
+	multipleDotRegex        = regexp.MustCompile(`\.{2,}`)
 )
 
 // EnsureDirectoryExists ensures the specified directory exists
@@ -33,7 +34,8 @@ func EnsureDirectoryExists(dirPath string) error {
 	return nil
 }
 
-// SanitizeFilename sanitizes a filename to be safe for file system operations
+// SanitizeFilename sanitizes a filename to be safe for file system operations. The result never
+// contains "..", which the routes for converted files refuse.
 func SanitizeFilename(fileName string) string {
 	if fileName == "" {
 		return fallbackFilename()
@@ -61,7 +63,10 @@ func SanitizeFilename(fileName string) string {
 		}
 	}
 
-	if sanitized == "" || sanitized == "." || sanitized == ".." {
+	// Last, because shortening the name can put two dots next to each other
+	sanitized = multipleDotRegex.ReplaceAllString(sanitized, ".")
+
+	if sanitized == "" || sanitized == "." {
 		// Fallback for edge cases where sanitization results in an invalid name
 		return fallbackFilename()
 	}
