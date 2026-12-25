@@ -446,6 +446,9 @@ func (h *Handler) DeleteFileHandler(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, errInvalidFilename):
 		h.sendErrorResponse(w, "invalid filename", http.StatusBadRequest)
 		return
+	case errors.Is(err, errNotRegularFile):
+		h.sendErrorResponse(w, "Invalid file request", http.StatusBadRequest)
+		return
 	default:
 		log.Printf("ERROR: Failed to delete %q: %v", filename, err)
 		h.sendErrorResponse(w, "Failed to delete file", http.StatusInternalServerError)
