@@ -11,7 +11,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -326,39 +325,27 @@ func (c *VideoConverter) runFFmpeg(ctx context.Context, job Job, info mediaInfo,
 	cmd := c.command(ctx, syscall.SIGTERM, "ffmpeg", args...)
 
 	// With plain writers instead of pipes, Wait returns only after everything is read.
-	var lastLine string
-	cmd.Stdout = &lineWriter{handle: c.progressHandler(job.ID, info.DurationSeconds)}
-	cmd.Stderr = &lineWriter{handle: func(line string) {
+	var ffmpegErrors ffmpegErrors
+	stderr := &lineWriter{handle: func(line string) {
 		log.Printf("FFmpeg stderr [%s]: %s", job.ID, line)
-		if line = strings.TrimSpace(line); line != "" {
-			lastLine = line
-		}
+		ffmpegErrors.add(line)
 	}}
+	cmd.Stdout = &lineWriter{handle: c.progressHandler(job.ID, info.DurationSeconds)}
+	cmd.Stderr = stderr
 
 	if err := cmd.Start(); err != nil {
 		log.Printf("ERROR [job %s]: %v", job.ID, err)
 		c.fail(job, cannotStart)
 		return false
 	}
-	if err := cmd.Wait(); err != nil {
+	err = cmd.Wait()
+	stderr.flush()
+	if err != nil {
 		log.Printf("WARN [job %s]: FFmpeg ended early: %v", job.ID, err)
-		c.fail(job, failureMessage(lastLine))
+		c.fail(job, ffmpegErrors.failureMessage(err))
 		return false
 	}
 	return true
-}
-
-// absolutePath matches a slash that does not continue a word, or a Windows drive. FFmpeg writes
-// other slashes too, such as in "[out#0/mp4 @ 0x5c66]" and "30000/1001".
-var absolutePath = regexp.MustCompile(`(^|[^\w.])/\S|[A-Za-z]:\\`)
-
-// failureMessage tells the user that ffmpeg failed. The last line that ffmpeg wrote usually says
-// why, but it is left out if it names a file, because that is a path on the server.
-func failureMessage(lastLine string) string {
-	if lastLine == "" || absolutePath.MatchString(lastLine) {
-		return "Conversion failed"
-	}
-	return "Conversion failed: " + lastLine
 }
 
 // ffmpegArgs returns the arguments that convert the input of a job to outputPath.
@@ -368,7 +355,7 @@ func ffmpegArgs(job Job, info mediaInfo, encoderThreads int, outputPath string) 
 	}
 
 	x265Params := []string{
-		"log-level=error", // x265 ignores -v, and its summary would hide an error
+		"log-level=error", // x265 ignores -v, and would write a summary
 		// Without this, x265 starts a thread for every CPU. ffmpeg's -threads does not change that:
 		// it is the number of frames to encode at once, which x265 derives from its pool by itself.
 		fmt.Sprintf("pools=%d", encoderThreads),
@@ -378,8 +365,8 @@ func ffmpegArgs(job Job, info mediaInfo, encoderThreads int, outputPath string) 
 		"-n", "-nostdin", // Never overwrite a file or wait for an answer
 		"-i", job.InputPath,
 		"-progress", "pipe:1", // Send progress info to stdout
-		"-nostats",      // Suppress encoding stats on stderr
-		"-v", "warning", // Log level for FFmpeg messages on stderr
+		"-nostats",            // Suppress encoding stats on stderr
+		"-v", "level+warning", // Write warnings and errors to stderr, and say which is which
 	}
 
 	// Add video filters if requested

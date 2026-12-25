@@ -27,8 +27,13 @@ const (
 	HTTPIdleTimeout = 180 * time.Second
 
 	// ShutdownTimeout is how long open requests may take to finish during shutdown. Together
-	// with ProcessKillDelay it must stay below stop_grace_period in compose.yaml.
+	// with ProcessKillDelay and HandlerExitTimeout it must stay below stop_grace_period in
+	// compose.yaml.
 	ShutdownTimeout = 10 * time.Second
+
+	// HandlerExitTimeout is how long the handlers of requests that were cut off during shutdown
+	// may take to clean up
+	HandlerExitTimeout = 2 * time.Second
 )
 
 // Request Size Limits
@@ -36,8 +41,8 @@ const (
 	// MaxJSONRequestSize is the maximum size for JSON request bodies
 	MaxJSONRequestSize = 1 * 1024 * 1024 // 1 MB
 
-	// UploadOptionMaxLength is how much of an option in an upload form is read, in bytes. All
-	// valid values are shorter.
+	// UploadOptionMaxLength is how long an option in an upload form may be, in bytes. All valid
+	// values are shorter.
 	UploadOptionMaxLength = 100
 
 	// UploadSizeBuffer is how much larger than the video an upload form may be
@@ -67,6 +72,10 @@ const (
 	// MaxQueuedJobs is how many jobs may wait for a worker, including uploads that are still
 	// arriving. A user can select a whole Google Drive folder at once.
 	MaxQueuedJobs = 1000
+
+	// MaxQueuedUploads is how many of these jobs may be uploads. Each of them holds up to
+	// MAX_FILE_SIZE_MB of disk space while it waits, unlike a video on Google Drive.
+	MaxQueuedUploads = 10
 
 	// EndedJobRetention is how long the status of a job can still be read after the job has
 	// ended. A browser that lost its connection needs it to find out what happened.
@@ -99,6 +108,9 @@ const (
 const (
 	// DriveAPIRequestTimeout is the timeout for standard Drive API requests
 	DriveAPIRequestTimeout = 30 * time.Second
+
+	// DriveAPIListTimeout is the timeout for listing a folder, which can take many requests
+	DriveAPIListTimeout = 2 * time.Minute
 
 	// DriveAPIDownloadTimeout is the timeout for file download operations
 	DriveAPIDownloadTimeout = 20 * time.Minute

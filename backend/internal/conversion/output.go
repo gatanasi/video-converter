@@ -27,3 +27,11 @@ func (w *lineWriter) Write(p []byte) (int, error) {
 		rest = next
 	}
 }
+
+// flush handles the last line of a process that has ended without finishing the line.
+func (w *lineWriter) flush() {
+	if len(w.line) > 0 {
+		w.handle(string(w.line))
+		w.line = w.line[:0]
+	}
+}

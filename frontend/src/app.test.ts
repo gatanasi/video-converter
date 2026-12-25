@@ -68,6 +68,16 @@ describe('Video conversion page', () => {
         expect(document.activeElement).toBe(document.querySelector('#file-upload'));
     });
 
+    it('shows the conversion of an uploaded video', async () => {
+        const track = vi.spyOn(ActiveConversionsComponent.prototype, 'track').mockImplementation(() => {});
+        vi.mocked(apiService.uploadAndConvert).mockResolvedValueOnce({ success: true, conversionId: 'job' });
+        chooseFile();
+        convert.click();
+        await vi.waitFor(() => expect(switchSource.disabled).toBe(false));
+        expect(track.mock.calls).toEqual([['job']]);
+        track.mockRestore();
+    });
+
     it.each(['files', 'theme'])('leaves focus alone if the user moved to %s during upload', async destination => {
         vi.mocked(apiService.uploadAndConvert).mockResolvedValueOnce({ success: false });
         chooseFile();
@@ -299,7 +309,7 @@ describe('Video conversion page', () => {
             .mockResolvedValueOnce({ success: false, error: 'Access denied' })
             .mockResolvedValueOnce({ success: true, conversionId: 'job-of-second' })
             .mockRejectedValueOnce(new Error('Quota exceeded'));
-        const track = vi.spyOn(ActiveConversionsComponent.prototype, 'track');
+        const track = vi.spyOn(ActiveConversionsComponent.prototype, 'track').mockImplementation(() => {});
         convert.click();
         app.activateTab('files');
         expect(document.querySelector('#files-panel [role=status]')?.textContent).toContain('Starting Drive');

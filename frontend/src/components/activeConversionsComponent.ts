@@ -20,7 +20,10 @@ interface TrackedConversion {
     fileName: string;
     element: HTMLElement;
     button: HTMLButtonElement; // Aborts the conversion, or dismisses its row after the end
-    ended: boolean; // Nothing about the conversion changes any more
+}
+
+function isFinal({ state }: ConversionStatus): boolean {
+    return state === 'done' || state === 'failed' || state === 'aborted';
 }
 
 /**
@@ -30,6 +33,9 @@ interface TrackedConversion {
  * The server sends every change through a stream. While that is not connected, the component
  * asks for the list of active conversions instead. Either way, a conversion that is shown but not
  * active any more has ended, and its row stays until it can say how.
+ *
+ * Answers can arrive late. The end of a conversion is shown once, and nothing changes it. Until
+ * then, the answer about a single conversion can only add its row, because the row may be newer.
  */
 export class ActiveConversionsComponent {
     private container: HTMLElement;
@@ -37,8 +43,9 @@ export class ActiveConversionsComponent {
     private onConversionComplete?: () => void;
     private activeConversions = new Map<string, TrackedConversion>();
     private pollingInterval: number | null = null; // Only set while the stream is not connected
-    private isPolling = false;
-    private refreshing = new Set<string>(); // Conversions whose status is being requested
+    private refreshing = new Map<string, boolean>(); // Status requests; true: the answer may be too old
+    private ended = new Set<string>(); // Conversions whose end is known. The server never reuses an ID
+    private destroyed = false;
     private streamUnsubscribe: (() => void) | null = null;
     private progressContainer!: HTMLElement;
 
@@ -65,15 +72,32 @@ export class ActiveConversionsComponent {
 
     /** Show a conversion that this page has just started. */
     track(conversionId: string): void {
-        // The stream reports it anyway. The list would not, if it ended before the next request.
-        if (this.pollingInterval !== null) void this.refreshStatus(conversionId);
+        // It can end before the next list, or while the stream is lost and the browser does not know
+        void this.refreshStatus(conversionId);
     }
 
     private startPolling(): void {
         if (this.pollingInterval !== null) return;
         console.info('No live updates. Polling active conversions.');
-        this.pollingInterval = window.setInterval(() => this.poll(), POLL_INTERVAL);
-        void this.poll();
+        let isWaiting = false;
+        const poll = async () => {
+            if (isWaiting) return;
+            isWaiting = true;
+            let conversions: ConversionStatus[];
+            try {
+                conversions = await apiService.listActiveConversions();
+            } catch {
+                return; // The next poll tries again. The API service has logged the error
+            } finally {
+                isWaiting = false;
+            }
+            if (this.pollingInterval !== interval) return; // The stream was connected since the request
+            conversions.forEach(status => this.showStatus(status));
+            this.settleMissing(conversions.map(status => status.id));
+        };
+        const interval = window.setInterval(poll, POLL_INTERVAL);
+        this.pollingInterval = interval;
+        void poll();
     }
 
     private stopPolling(): void {
@@ -81,33 +105,22 @@ export class ActiveConversionsComponent {
         this.pollingInterval = null;
     }
 
-    private async poll(): Promise<void> {
-        if (this.isPolling) return; // Prevent concurrent polls
-        this.isPolling = true;
-        try {
-            const conversions = await apiService.listActiveConversions();
-            if (this.pollingInterval === null) return; // The stream has newer information
-            conversions.forEach(status => this.showStatus(status));
-            this.settleMissing(conversions.map(status => status.id));
-        } catch {
-            // The next poll tries again. The API service has logged the error.
-        } finally {
-            this.isPolling = false;
-        }
-    }
-
-    /** Find out how the conversions ended that are still shown but not active any more. */
+    /** Find out how the conversions ended that are shown or asked about, but not active any more. */
     private settleMissing(activeIds: string[]): void {
         const active = new Set(activeIds);
-        this.activeConversions.forEach((conversion, id) => {
-            if (!conversion.ended && !active.has(id)) void this.refreshStatus(id);
+        new Set([...this.activeConversions.keys(), ...this.refreshing.keys()]).forEach(id => {
+            if (!active.has(id)) void this.refreshStatus(id);
         });
     }
 
     /** Get the status of one conversion from the server and show it. Tries until it works. */
     private async refreshStatus(conversionId: string): Promise<void> {
-        if (this.refreshing.has(conversionId)) return;
-        this.refreshing.add(conversionId);
+        if (this.destroyed || this.ended.has(conversionId)) return;
+        if (this.refreshing.has(conversionId)) {
+            this.refreshing.set(conversionId, true);
+            return;
+        }
+        this.refreshing.set(conversionId, false);
         let status: ConversionStatus | null;
         try {
             status = await apiService.getConversionStatus(conversionId);
@@ -119,9 +132,19 @@ export class ActiveConversionsComponent {
             }, POLL_INTERVAL);
             return;
         }
+        const mayBeTooOld = this.refreshing.get(conversionId);
         this.refreshing.delete(conversionId);
-        if (status) this.showStatus(status);
-        else this.showForgotten(conversionId);
+        if (this.destroyed) return;
+
+        if (!status) {
+            this.showForgotten(conversionId);
+        } else if (isFinal(status)) {
+            this.showStatus(status);
+        } else if (mayBeTooOld) {
+            void this.refreshStatus(conversionId);
+        } else if (!this.activeConversions.has(conversionId)) {
+            this.showStatus(status);
+        } // Else the stream or the list keeps the row up to date
     }
 
     createElements(): void {
@@ -146,8 +169,9 @@ export class ActiveConversionsComponent {
 
     /** Bring the row of a conversion up to date. The state from the server decides what it shows. */
     private showStatus(status: ConversionStatus): void {
+        if (this.ended.has(status.id)) return;
+        if (isFinal(status)) this.ended.add(status.id);
         const conversion = this.activeConversions.get(status.id) ?? this.addConversionItem(status);
-        if (conversion.ended) return; // This status is older than the one that is shown
 
         const { element } = conversion;
         const percent = `${Math.max(0, Math.min(100, Math.round(status.progress)))}%`;
@@ -169,8 +193,10 @@ export class ActiveConversionsComponent {
 
     /** The server does not know a conversion any more, so nobody can tell how it ended. */
     private showForgotten(conversionId: string): void {
+        if (this.ended.has(conversionId)) return;
+        this.ended.add(conversionId);
         const conversion = this.activeConversions.get(conversionId);
-        if (!conversion || conversion.ended) return;
+        if (!conversion) return;
 
         const { element } = conversion;
         element.dataset.state = 'forgotten';
@@ -181,15 +207,12 @@ export class ActiveConversionsComponent {
 
     /** The conversion ended as expected, so its row goes away by itself. */
     private removeLater(conversionId: string, delay: number): void {
-        const conversion = this.activeConversions.get(conversionId)!;
-        conversion.ended = true;
-        conversion.button.remove();
+        this.activeConversions.get(conversionId)!.button.remove();
         window.setTimeout(() => this.removeConversionItem(conversionId), delay);
     }
 
     /** The user may be away when a conversion fails, so its row stays until it is dismissed. */
     private showProblem(conversion: TrackedConversion, text: string): void {
-        conversion.ended = true;
         const message = document.createElement('div');
         message.className = 'multi-progress-error';
         message.textContent = text;
@@ -225,9 +248,9 @@ export class ActiveConversionsComponent {
         element.appendChild(button);
         this.progressContainer.appendChild(element);
 
-        const conversion: TrackedConversion = { fileName, element, button, ended: false };
+        const conversion: TrackedConversion = { fileName, element, button };
         button.addEventListener('click', () => {
-            if (conversion.ended) this.removeConversionItem(status.id);
+            if (this.ended.has(status.id)) this.removeConversionItem(status.id);
             else void this.abortConversion(status.id, button);
         });
         this.activeConversions.set(status.id, conversion);
@@ -252,12 +275,15 @@ export class ActiveConversionsComponent {
             await apiService.abortConversion(conversionId);
         } catch (error: unknown) {
             console.error('Error aborting conversion:', error);
+            await this.refreshStatus(conversionId);
+            if (this.ended.has(conversionId)) return; // There was nothing to abort any more
             showMessage(this.messageContainer, `Failed to abort conversion: ${getErrorMessage(error)}`, 'error');
             button.disabled = false;
         }
     }
 
     destroy(): void {
+        this.destroyed = true;
         this.stopPolling();
         if (this.streamUnsubscribe) {
             this.streamUnsubscribe();

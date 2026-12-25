@@ -76,9 +76,12 @@ func TestFailedConversion_TellsTheUserWhy(t *testing.T) {
 		ffmpeg    string // Script; $4 is the input and $last the output
 		wantError string
 	}{
-		{"last line says why", `echo "a warning" >&2; echo "bad input" >&2; exit 1`, "Conversion failed: bad input"},
-		{"last line names a file of the server", `echo "Error opening input file $4." >&2; exit 1`, "Conversion failed"},
+		{"error", `echo "[warning] odd input" >&2; echo "[error] bad input" >&2; exit 1`, "Conversion failed: bad input"},
+		{"error in an unfinished line", `echo "[warning] odd input" >&2; printf "[error] bad input" >&2; exit 1`, "Conversion failed: bad input"},
+		{"error names a file of the server", `echo "[error] Error opening input file $4." >&2; exit 1`, "Conversion failed"},
 		{"ffmpeg says nothing", `exit 1`, "Conversion failed"},
+		{"ffmpeg is killed", `echo "[error] corrupt frame" >&2; kill -KILL $$`,
+			"Conversion failed: FFmpeg was killed, probably because the server ran out of memory"},
 	}
 
 	for _, tt := range tests {

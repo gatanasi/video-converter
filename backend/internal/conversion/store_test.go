@@ -155,13 +155,19 @@ func TestStore_AbortIsRecordedBeforeWorkerIsInterrupted(t *testing.T) {
 
 func TestStore_FinishAndAbortExcludeEachOther(t *testing.T) {
 	store, _ := storeWithJobIn(t, StateFinalizing)
-	aborted := make(chan error)
+	aborted := make(chan error, 1)
 
 	err := store.finish(testJobID, func() error {
 		go func() {
 			_, _, err := store.abort(testJobID)
 			aborted <- err
 		}()
+		select {
+		case err := <-aborted:
+			t.Error("the job was aborted while its video was being published")
+			aborted <- err
+		case <-time.After(50 * time.Millisecond): // Enough for an abort that does not have to wait
+		}
 		return nil
 	})
 
@@ -206,6 +212,34 @@ func TestStore_QueueIsBounded(t *testing.T) {
 	assert.NoError(t, store.Enqueue(Job{ID: "a"}))
 	assert.NoError(t, store.Enqueue(Job{ID: "b"}))
 	assert.ErrorIs(t, store.Enqueue(Job{ID: "c"}), ErrQueueFull)
+}
+
+// An upload is on the disk while it waits. A video on Google Drive is not.
+func TestStore_WaitingUploadsAreLimited(t *testing.T) {
+	store := NewStore()
+	for i := range constants.MaxQueuedUploads - 1 {
+		require.NoError(t, store.Enqueue(Job{ID: fmt.Sprintf("upload-%d", i)}))
+	}
+	last, err := store.Reserve()
+	require.NoError(t, err)
+
+	_, err = store.Reserve()
+	assert.ErrorIs(t, err, ErrQueueFull, "an upload that is still arriving has to count too")
+	for i := range 2 * constants.MaxQueuedUploads {
+		require.NoError(t, store.Enqueue(Job{ID: fmt.Sprintf("drive-%d", i), Download: noDownload}))
+	}
+
+	last.Release()
+	place, err := store.Reserve()
+	require.NoError(t, err, "downloads must not take the places of uploads")
+	require.NoError(t, place.Enqueue(Job{ID: "last"}))
+	_, err = store.Reserve()
+	assert.ErrorIs(t, err, ErrQueueFull)
+
+	_, job, _ := store.next()
+	require.Equal(t, "upload-0", job.ID)
+	_, err = store.Reserve()
+	assert.NoError(t, err, "an upload that is being converted does not wait any more")
 }
 
 // Workers, aborting users, and fast and slow subscribers all use the store at once. Run it with

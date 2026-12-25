@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -48,14 +49,10 @@ func main() {
 
 	server := newServer(conf, mux)
 
-	// Listen first. If this server is already running, starting it again has to fail here,
-	// before it removes the files that the other process is working on.
-	listener, err := net.Listen("tcp", server.Addr)
+	listener, err := start(conf, converter)
 	if err != nil {
 		log.Fatalf("Error starting server: %v", err)
 	}
-	conversion.RemoveLeftovers(conf.UploadsDir, conf.ConvertedDir)
-	converter.Start()
 
 	go setupFileCleanup(conf)
 
@@ -81,10 +78,23 @@ func main() {
 	fmt.Println("Server stopped")
 }
 
+// start takes the port, removes what an earlier process left behind, and starts the workers.
+func start(conf models.Config, converter *conversion.VideoConverter) (net.Listener, error) {
+	// Listen first. If this server is already running, starting it again has to fail here,
+	// before it removes the files that the other process is working on.
+	listener, err := net.Listen("tcp", ":"+conf.Port)
+	if err != nil {
+		return nil, err
+	}
+	conversion.RemoveLeftovers(conf.UploadsDir, conf.ConvertedDir)
+	converter.Start()
+	return listener, nil
+}
+
 // shutdown ends all jobs, then all connections. Jobs come first so that their files are
 // removed even if the process is killed during the rest, and so that connected clients still
 // see the jobs fail.
-func shutdown(server *http.Server, converter *conversion.VideoConverter) {
+func shutdown(server *appServer, converter *conversion.VideoConverter) {
 	converter.Stop()
 
 	ctx, cancel := context.WithTimeout(context.Background(), constants.ShutdownTimeout)
@@ -92,18 +102,36 @@ func shutdown(server *http.Server, converter *conversion.VideoConverter) {
 	if err := server.Shutdown(ctx); err != nil {
 		log.Printf("WARN: Cutting off requests that are still open after %v: %v", constants.ShutdownTimeout, err)
 		_ = server.Close()
+
+		// Close does not wait for the handlers. They notice that their connection is gone, and
+		// then remove what they have received so far.
+		deadline := time.Now().Add(constants.HandlerExitTimeout)
+		for server.requests.Load() > 0 && time.Now().Before(deadline) {
+			time.Sleep(10 * time.Millisecond)
+		}
 	}
+}
+
+// appServer is an http.Server that knows how many requests are being handled.
+type appServer struct {
+	*http.Server
+	requests atomic.Int64
 }
 
 // newServer creates the HTTP server for handler. It sets no ReadTimeout or WriteTimeout,
 // because those cover a whole transfer; middleware.Deadlines limits stalled clients instead.
-func newServer(conf models.Config, handler http.Handler) *http.Server {
+func newServer(conf models.Config, handler http.Handler) *appServer {
 	// Shutdown waits for open requests, and an event stream ends only when its request
 	// context does.
 	ctx, cancel := context.WithCancel(context.Background())
-	server := &http.Server{
-		Addr:              ":" + conf.Port,
-		Handler:           middleware.Deadlines(api.RouteConvertUpload, middleware.CORS(handler)),
+	handler = middleware.Deadlines(api.RouteConvertUpload, middleware.CORS(handler))
+	server := &appServer{}
+	server.Server = &http.Server{
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			server.requests.Add(1)
+			defer server.requests.Add(-1)
+			handler.ServeHTTP(w, r)
+		}),
 		ReadHeaderTimeout: constants.HTTPReadHeaderTimeout,
 		IdleTimeout:       constants.HTTPIdleTimeout,
 		BaseContext:       func(net.Listener) context.Context { return ctx },
