@@ -64,18 +64,16 @@ func publishFile(tempPath, path string) error {
 }
 
 // moveFile is publishFile for filesystems without hard links, such as exFAT and many network
-// shares. It reserves the name with an empty file, which it then replaces.
+// shares. The store lets only one job publish at a time, so nothing but another program could
+// create a file with this name between the two steps. Reserving the name with an empty file would
+// prevent that too, but clients could then see and download the empty file.
 func moveFile(tempPath, path string) error {
-	reserved, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
-	if err != nil {
+	if _, err := os.Lstat(path); err == nil {
+		return fs.ErrExist
+	} else if !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
-	_ = reserved.Close() // Nothing was written to it
-	if err := os.Rename(tempPath, path); err != nil {
-		removeFile(path)
-		return err
-	}
-	return nil
+	return os.Rename(tempPath, path)
 }
 
 func removeFile(path string) {
