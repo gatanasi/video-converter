@@ -27,8 +27,13 @@ const (
 	HTTPIdleTimeout = 180 * time.Second
 
 	// ShutdownTimeout is how long open requests may take to finish during shutdown. Together
-	// with ProcessKillDelay it must stay below stop_grace_period in compose.yaml.
+	// with ProcessKillDelay and HandlerExitTimeout it must stay below stop_grace_period in
+	// compose.yaml.
 	ShutdownTimeout = 10 * time.Second
+
+	// HandlerExitTimeout is how long the handlers of requests that were cut off during shutdown
+	// may take to clean up
+	HandlerExitTimeout = 2 * time.Second
 )
 
 // Request Size Limits
