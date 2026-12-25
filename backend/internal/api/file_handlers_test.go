@@ -177,8 +177,8 @@ func TestFileRoutes_RefuseEverythingElse(t *testing.T) {
 				assert.Equal(t, http.StatusBadRequest, deletion.Code)
 				assert.Contains(t, deletion.Body.String(), "invalid filename")
 			} else {
-				assert.Equal(t, http.StatusInternalServerError, deletion.Code)
-				assert.Contains(t, deletion.Body.String(), "Failed to delete file")
+				assert.Equal(t, http.StatusBadRequest, deletion.Code)
+				assert.Contains(t, deletion.Body.String(), "Invalid file request")
 			}
 			for _, path := range []string{secret, inside, filepath.Join(env.convertedDir, "link.mp4")} {
 				_, err := os.Lstat(path)

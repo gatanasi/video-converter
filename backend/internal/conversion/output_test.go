@@ -36,7 +36,13 @@ func TestLineWriter_SplitsLinesOfAnyLength(t *testing.T) {
 	copyOutput(t, output, func() io.Writer {
 		lines = nil
 		return &lineWriter{handle: func(line string) { lines = append(lines, line) }}
-	}, func(t *testing.T, _ io.Writer) {
-		assert.Equal(t, []string{"frame=1", "", long[:constants.MaxOutputLineLength], "frame=2"}, lines)
+	}, func(t *testing.T, w io.Writer) {
+		want := []string{"frame=1", "", long[:constants.MaxOutputLineLength], "frame=2"}
+		assert.Equal(t, want, lines)
+
+		// The process has ended, so the last line stays as it is
+		w.(*lineWriter).flush()
+		w.(*lineWriter).flush()
+		assert.Equal(t, append(want, "unfinished"), lines)
 	})
 }

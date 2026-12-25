@@ -11,8 +11,8 @@ import (
 // Deadlines limits how long a request may wait for its client. It does not limit how long
 // the handler works or how long a transfer takes, as long as bytes keep moving:
 //   - Every write gets HTTPStallTimeout, on all routes.
-//   - A request body must arrive within HTTPRequestBodyTimeout, except on uploadPath, where
-//     every read gets HTTPStallTimeout instead.
+//   - A request body must arrive within HTTPRequestBodyTimeout. On uploadPath, every read by
+//     the handler gets HTTPStallTimeout instead.
 //
 // net/http clears the read deadline at the end of the body and the write deadline at the end
 // of the response, so nothing carries over to the next request on the connection.
@@ -23,11 +23,12 @@ func Deadlines(uploadPath string, next http.Handler) http.Handler {
 		// Without a body, net/http is already reading to notice a disconnect. A read deadline
 		// would then cancel the request.
 		if r.Body != http.NoBody {
+			// Also for uploads: if the handler answers without reading the body, net/http reads
+			// what is left of it, and does not use the body below for that.
+			_ = conn.SetReadDeadline(time.Now().Add(constants.HTTPRequestBodyTimeout))
 			if r.URL.Path == uploadPath {
 				r = r.WithContext(r.Context()) // Copy: handlers must not modify the server's request
 				r.Body = &stallLimitedBody{ReadCloser: r.Body, conn: conn}
-			} else {
-				_ = conn.SetReadDeadline(time.Now().Add(constants.HTTPRequestBodyTimeout))
 			}
 		}
 		next.ServeHTTP(&stallLimitedWriter{ResponseWriter: w, conn: conn}, r)

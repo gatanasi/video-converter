@@ -65,19 +65,28 @@ func (s *Store) Enqueue(description Job) error {
 	return nil
 }
 
-// Place is a place in the queue that is kept free for a job whose input is still arriving.
+// Place is a place in the queue that is kept free for an upload that is still arriving.
 type Place struct {
 	store *Store
 	held  bool // Guarded by store.mu
 }
 
-// Reserve makes sure that there is room for one more job before its input is transferred. The
-// caller has to Release the place when it is done, whether or not it used it.
+// Reserve makes sure that there is room for one more upload before it is transferred. The caller
+// has to Release the place when it is done, whether or not it used it.
 func (s *Store) Reserve() (*Place, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.checkRoom(); err != nil {
 		return nil, err
+	}
+	uploads := s.reserved
+	for _, j := range s.queue {
+		if j.Download == nil {
+			uploads++
+		}
+	}
+	if uploads >= constants.MaxQueuedUploads {
+		return nil, ErrQueueFull
 	}
 	s.reserved++
 	return &Place{store: s, held: true}, nil
