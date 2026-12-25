@@ -1,9 +1,12 @@
 package conversion
 
 import (
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestFFmpegArgs_OnlyForTargetFormats(t *testing.T) {
@@ -14,4 +17,14 @@ func TestFFmpegArgs_OnlyForTargetFormats(t *testing.T) {
 		_, err := ffmpegArgs(Job{TargetFormat: format}, mediaInfo{}, "out")
 		assert.Equal(t, want, err == nil, format)
 	}
+}
+
+// x265 does not follow ffmpeg's "-v". Without its own level, it writes a summary for every video.
+func TestFFmpegArgs_X265OnlyReportsErrors(t *testing.T) {
+	args, err := ffmpegArgs(Job{TargetFormat: "mp4"}, mediaInfo{}, "out")
+	require.NoError(t, err)
+
+	option := slices.Index(args, "-x265-params")
+	require.NotEqual(t, -1, option)
+	assert.Contains(t, strings.Split(args[option+1], ":"), "log-level=error")
 }

@@ -79,7 +79,7 @@ Tests point `Handler.Drive.BaseURL` at an `httptest` server (see `useFakeDrive`)
 ### 10. Error Messages
 
 - Clients get a short message without paths of the server or addresses. The cause is in the log (`error_messages_test.go`)
-- A failed conversion shows the last line that `ffmpeg` wrote, unless it names a file
+- A failed conversion shows the first and the last error of `ffmpeg`, except errors that name a file. If `ffmpeg` was killed, it says that instead
 
 ## Test Patterns and Best Practices
 
