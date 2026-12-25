@@ -205,6 +205,11 @@ func TestServer_DisconnectsStalledClients(t *testing.T) {
 		{"Unfinished headers", "GET / HTTP/1.1\r\nHost: server\r\nX-Slow: ", true, constants.HTTPReadHeaderTimeout},
 		{"Dripped JSON body", jsonHeader, true, constants.HTTPRequestBodyTimeout},
 		{"Stalled upload", partialUpload, false, constants.HTTPStallTimeout},
+		// The handler refuses these without reading the body. net/http then waits for the body.
+		{"Upload with a wrong method", "GET " + api.RouteConvertUpload + " HTTP/1.1\r\nHost: server\r\n" +
+			"Content-Length: 10\r\n\r\n", false, constants.HTTPRequestBodyTimeout},
+		{"Upload that is not a form", "POST " + api.RouteConvertUpload + " HTTP/1.1\r\nHost: server\r\n" +
+			"Content-Type: text/plain\r\nTransfer-Encoding: chunked\r\n\r\n", false, constants.HTTPRequestBodyTimeout},
 	}
 
 	for _, tt := range tests {
