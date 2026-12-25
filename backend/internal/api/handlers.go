@@ -247,6 +247,8 @@ func (h *Handler) UploadConvertHandler(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+var errOptionTooLong = errors.New("an option of the upload form is too long")
+
 // uploadForm is what receiveUpload got from a client.
 type uploadForm struct {
 	videoPath string // The saved video; empty if there is none
@@ -289,9 +291,12 @@ func (h *Handler) receiveUpload(r *http.Request, conversionID string) (form uplo
 			if form.options.Has(name) {
 				continue
 			}
-			value, err := io.ReadAll(io.LimitReader(part, constants.UploadOptionMaxLength))
+			value, err := io.ReadAll(io.LimitReader(part, constants.UploadOptionMaxLength+1)) // One more byte shows that there is more
 			if err != nil {
 				return form, err
+			}
+			if len(value) > constants.UploadOptionMaxLength {
+				return form, errOptionTooLong
 			}
 			form.options.Set(name, string(value))
 		}
@@ -308,6 +313,8 @@ func (h *Handler) sendUploadError(w http.ResponseWriter, err error) {
 		h.sendErrorResponse(w, fmt.Sprintf("Upload failed: File exceeds maximum allowed size (%d MB)", h.Config.MaxFileSize/(1024*1024)), http.StatusRequestEntityTooLarge)
 	case errors.As(err, &fileError): // Only operations on our own files fail like this
 		h.sendErrorResponse(w, "Failed to save uploaded file", http.StatusInternalServerError)
+	case errors.Is(err, errOptionTooLong):
+		h.sendErrorResponse(w, "Invalid request: An option is too long", http.StatusBadRequest)
 	case errors.Is(err, http.ErrNotMultipart):
 		h.sendErrorResponse(w, "Invalid request: Not a multipart request", http.StatusBadRequest)
 	case errors.Is(err, http.ErrMissingBoundary):

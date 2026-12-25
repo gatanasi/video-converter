@@ -41,8 +41,8 @@ const (
 	// MaxJSONRequestSize is the maximum size for JSON request bodies
 	MaxJSONRequestSize = 1 * 1024 * 1024 // 1 MB
 
-	// UploadOptionMaxLength is how much of an option in an upload form is read, in bytes. All
-	// valid values are shorter.
+	// UploadOptionMaxLength is how long an option in an upload form may be, in bytes. All valid
+	// values are shorter.
 	UploadOptionMaxLength = 100
 
 	// UploadSizeBuffer is how much larger than the video an upload form may be

@@ -320,7 +320,7 @@ func TestUploadConvertHandler_RejectedUploadLeavesNothing(t *testing.T) {
 			http.StatusRequestEntityTooLarge, tooLarge},
 		{"no format", video(10), formPart{name: "quality", content: "high"}, nil, http.StatusBadRequest, "targetFormat"},
 		{"unknown format", video(10), formPart{name: "targetFormat", content: "avi"}, nil, http.StatusBadRequest, "Invalid target format"},
-		{"endless format", video(10), formPart{name: "targetFormat", content: strings.Repeat("mp4", 1000)}, nil, http.StatusBadRequest, "Invalid target format"},
+		{"endless format", video(10), formPart{name: "targetFormat", content: strings.Repeat("mp4", 1000)}, nil, http.StatusBadRequest, "too long"},
 		{"text instead of a file", formPart{name: "videoFile", content: "text"}, mp4, nil, http.StatusBadRequest, "videoFile"},
 		{"cut off", video(maxFileSize), mp4, func(_ *handlerTestEnv, req *http.Request) {
 			req.Body = io.NopCloser(io.LimitReader(req.Body, maxFileSize/2))
@@ -358,6 +358,22 @@ func TestUploadConvertHandler_RejectedUploadLeavesNothing(t *testing.T) {
 			})
 		}
 	}
+}
+
+// An option is kept in memory, so its size must not depend on the client.
+func TestUploadConvertHandler_StopsReadingALongOption(t *testing.T) {
+	env := newHandlerTestEnv(t)
+	req := newFormRequest(t, formPart{name: "targetFormat", content: strings.Repeat("x", constants.UploadSizeBuffer/2)})
+	size := req.ContentLength
+	unread := req.Body
+	res := httptest.NewRecorder()
+
+	env.handler.UploadConvertHandler(res, req)
+
+	assert.Equal(t, http.StatusBadRequest, res.Code)
+	rest, err := io.Copy(io.Discard, unread)
+	require.NoError(t, err)
+	assert.Greater(t, rest, size/2)
 }
 
 func TestUploadConvertHandler_RejectsOtherContentTypes(t *testing.T) {
