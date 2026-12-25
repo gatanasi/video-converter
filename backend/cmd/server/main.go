@@ -49,14 +49,10 @@ func main() {
 
 	server := newServer(conf, mux)
 
-	// Listen first. If this server is already running, starting it again has to fail here,
-	// before it removes the files that the other process is working on.
-	listener, err := net.Listen("tcp", server.Addr)
+	listener, err := start(conf, converter)
 	if err != nil {
 		log.Fatalf("Error starting server: %v", err)
 	}
-	conversion.RemoveLeftovers(conf.UploadsDir, conf.ConvertedDir)
-	converter.Start()
 
 	go setupFileCleanup(conf)
 
@@ -80,6 +76,19 @@ func main() {
 	fmt.Println("Server shutting down...")
 	shutdown(server, converter)
 	fmt.Println("Server stopped")
+}
+
+// start takes the port, removes what an earlier process left behind, and starts the workers.
+func start(conf models.Config, converter *conversion.VideoConverter) (net.Listener, error) {
+	// Listen first. If this server is already running, starting it again has to fail here,
+	// before it removes the files that the other process is working on.
+	listener, err := net.Listen("tcp", ":"+conf.Port)
+	if err != nil {
+		return nil, err
+	}
+	conversion.RemoveLeftovers(conf.UploadsDir, conf.ConvertedDir)
+	converter.Start()
+	return listener, nil
 }
 
 // shutdown ends all jobs, then all connections. Jobs come first so that their files are
@@ -121,7 +130,6 @@ func newServer(conf models.Config, handler http.Handler) *appServer {
 	handler = middleware.Deadlines(api.RouteConvertUpload, middleware.CORS(handler))
 	server := &appServer{}
 	server.Server = &http.Server{
-		Addr: ":" + conf.Port,
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			server.requests.Add(1)
 			defer server.requests.Add(-1)
