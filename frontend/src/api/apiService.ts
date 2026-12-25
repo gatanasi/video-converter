@@ -14,6 +14,12 @@ type ActiveConversionStreamCallbacks = {
  */
 const UPLOAD_STALL_LIMIT = 6 * 60 * 1000;
 
+/**
+ * How long the page waits for the state of conversions, in ms. It asks again after a failure, but
+ * a request on a lost connection may not fail by itself for minutes.
+ */
+const STATUS_TIMEOUT = 10 * 1000;
+
 /** An answer that says that the request failed. */
 class ResponseError extends Error {
     constructor(message: string, readonly status: number) {
@@ -170,9 +176,10 @@ class ApiService {
                 }
             });
             
-            // Handle network errors
+            // The server may also have refused the video before it was sent. Some browsers do not
+            // show the answer then.
             xhr.addEventListener('error', () => {
-                reject(new Error('Network error occurred during upload'));
+                reject(new Error('The connection was lost. The server may be busy or unreachable. Try again later.'));
             });
             
             // Only the stall timer aborts an upload
@@ -196,7 +203,7 @@ class ApiService {
         try {
             return await this.apiRequest<ConversionStatus>(
                 `/api/conversion/status/${encodeURIComponent(conversionId)}`,
-                {},
+                { signal: AbortSignal.timeout(STATUS_TIMEOUT) },
                 'getConversionStatus'
             );
         } catch (error: unknown) {
@@ -258,7 +265,11 @@ class ApiService {
      */
     async listActiveConversions(): Promise<ConversionStatus[]> {
         // Assuming the backend returns the same structure as ConversionStatus for active ones
-        return this.apiRequest<ConversionStatus[]>('/api/conversions/active', {}, 'listActiveConversions');
+        return this.apiRequest<ConversionStatus[]>(
+            '/api/conversions/active',
+            { signal: AbortSignal.timeout(STATUS_TIMEOUT) },
+            'listActiveConversions'
+        );
     }
 
     /**

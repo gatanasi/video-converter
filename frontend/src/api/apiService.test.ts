@@ -130,10 +130,30 @@ describe('uploads', () => {
         });
     });
 
-    it('fails when the connection breaks', async () => {
+    // Firefox does not show the answer of a busy server that does not read the whole video
+    it('says what may be wrong when the connection breaks', async () => {
         const upload = apiService.uploadAndConvert(clip, options);
         FakeRequest.last.end('error');
-        await expect(upload).rejects.toThrow('Network error');
+        await expect(upload).rejects.toThrow('busy or unreachable');
+    });
+});
+
+describe('requests for the state of conversions', () => {
+    it.each([
+        ['one', () => apiService.getConversionStatus('a')],
+        ['all', () => apiService.listActiveConversions()],
+    ])('end if the server does not answer (%s)', async (_, request) => {
+        vi.spyOn(console, 'error').mockImplementation(() => {});
+        const limit = new AbortController();
+        const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(limit.signal);
+        vi.stubGlobal('fetch', (_path: string, { signal }: RequestInit) => new Promise((_resolve, reject) => {
+            signal?.addEventListener('abort', () => reject(signal.reason));
+        }));
+        const failure = expect(request()).rejects.toThrow('too slow');
+        expect(timeout).toHaveBeenCalledWith(10_000);
+        limit.abort(new Error('too slow'));
+        await failure;
+        timeout.mockRestore();
     });
 });
 
