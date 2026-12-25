@@ -4,6 +4,8 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/gatanasi/video-converter/internal/constants"
@@ -54,9 +56,52 @@ func TestPublishFile(t *testing.T) {
 			assertFileContent(t, "newer", temp+"2")
 
 			assert.Error(t, publish(filepath.Join(dir, "missing"), filepath.Join(dir, "other.mp4")))
-			assert.NoFileExists(t, filepath.Join(dir, "other.mp4"), "the reserved name was not given back")
+			assert.NoFileExists(t, filepath.Join(dir, "other.mp4"))
 		})
 	}
+}
+
+// The routes for converted files do not wait for the store, so they could offer such a file.
+func TestMoveFile_NeverShowsAnUnfinishedFile(t *testing.T) {
+	dir := t.TempDir()
+	temp, path := filepath.Join(dir, "temp"), filepath.Join(dir, "out.mp4")
+	var unfinished atomic.Bool
+	done := make(chan struct{})
+	var reader sync.WaitGroup
+	reader.Go(func() {
+		for {
+			if info, err := os.Stat(path); err == nil && info.Size() == 0 {
+				unfinished.Store(true)
+			}
+			select {
+			case <-done:
+				return
+			default:
+			}
+		}
+	})
+
+	for range 500 {
+		require.NoError(t, os.WriteFile(temp, []byte("video"), 0o600))
+		require.NoError(t, moveFile(temp, path))
+		require.NoError(t, os.Remove(path))
+	}
+	close(done)
+	reader.Wait()
+
+	assert.False(t, unfinished.Load())
+}
+
+func TestPublishFile_MovesWhatItCannotLink(t *testing.T) {
+	dir := t.TempDir()
+	temp, path := filepath.Join(dir, "temp"), filepath.Join(dir, "out.mp4")
+	// Stands for a video on a filesystem without hard links: a directory cannot have any either
+	require.NoError(t, os.Mkdir(temp, 0o700))
+	require.Error(t, os.Link(temp, path))
+
+	require.NoError(t, publishFile(temp, path))
+
+	assert.DirExists(t, path)
 }
 
 func TestRemoveLeftovers(t *testing.T) {

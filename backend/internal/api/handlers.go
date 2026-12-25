@@ -108,7 +108,12 @@ func (h *Handler) ListDriveVideosHandler(w http.ResponseWriter, r *http.Request)
 	}
 
 	log.Printf("Listing videos for folder: %s", folderID)
-	videos, err := h.Drive.ListVideos(folderID)
+	videos, err := h.Drive.ListVideos(r.Context(), folderID)
+	if errors.Is(err, drive.ErrNotFound) {
+		log.Printf("WARN: Failed to list videos from Google Drive: %v", err)
+		h.sendErrorResponse(w, "Folder not found, or not shared publicly", http.StatusNotFound)
+		return
+	}
 	if err != nil {
 		log.Printf("ERROR: Failed to list videos from Google Drive: %v", err)
 		h.sendErrorResponse(w, "Failed to list videos from Google Drive", http.StatusInternalServerError)

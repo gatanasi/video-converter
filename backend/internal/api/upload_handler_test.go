@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -107,10 +108,14 @@ func (b unreadBody) Read([]byte) (int, error) {
 	return 0, io.ErrUnexpectedEOF
 }
 
+// fillQueue adds jobs that wait for a worker, as if somebody had selected a large Drive folder.
 func fillQueue(t *testing.T, store *conversion.Store, places int) {
 	t.Helper()
 	for i := range places {
-		require.NoError(t, store.Enqueue(conversion.Job{ID: fmt.Sprintf("filler-%d", i)}))
+		require.NoError(t, store.Enqueue(conversion.Job{
+			ID:       fmt.Sprintf("filler-%d", i),
+			Download: func(context.Context, string) error { return nil },
+		}))
 	}
 }
 
