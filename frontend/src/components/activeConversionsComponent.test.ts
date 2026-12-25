@@ -32,6 +32,12 @@ function runningStatus(overrides: Partial<ConversionStatus> = {}): ConversionSta
     };
 }
 
+function answerLater<T = ConversionStatus | null>() {
+    let resolve!: (answer: T) => void;
+    const promise = new Promise<T>(resolvePromise => { resolve = resolvePromise; });
+    return { promise, resolve };
+}
+
 describe('ActiveConversionsComponent (SSE mode)', () => {
     let container: HTMLElement;
     let messageContainer: HTMLElement;
@@ -125,7 +131,9 @@ describe('ActiveConversionsComponent (SSE mode)', () => {
 
         vi.advanceTimersByTime(3600000);
         callbacks.onRemoval('conv-1'); // The server forgets it after an hour
-        expect(item.querySelector('.multi-progress-error')?.textContent).toBe('ffmpeg exploded');
+        expect(item.dataset.state).toBe('failed');
+        expect([...item.querySelectorAll('.multi-progress-error')].map(error => error.textContent))
+            .toEqual(['ffmpeg exploded']);
 
         const dismiss = item.querySelector('button')!;
         expect(dismiss.getAttribute('aria-label')).toBe('Dismiss movie.avi');
@@ -144,6 +152,27 @@ describe('ActiveConversionsComponent (SSE mode)', () => {
         callbacks.onStatus(runningStatus({ state: 'failed', error: 'ffmpeg exploded' }));
         button.click();
         expect(container.querySelector('.multi-progress-item')).toBeNull();
+    });
+
+    it.each(['done', 'failed', 'aborted', 'forgotten'] as const)('ignores what arrives after the end (%s)', state => {
+        const end = runningStatus({
+            state: state === 'forgotten' ? 'done' : state,
+            error: 'ffmpeg exploded',
+            downloadUrl: '/download/movie.mp4',
+        });
+        callbacks.onStatus(runningStatus());
+        if (state === 'forgotten') callbacks.onRemoval('conv-1');
+        else callbacks.onStatus(end);
+        const row = container.querySelector<HTMLElement>('.multi-progress-item')!;
+        const before = row.outerHTML;
+        onConversionComplete.mockClear();
+
+        callbacks.onStatus(runningStatus());
+        callbacks.onStatus(end);
+        callbacks.onRemoval('conv-1');
+
+        expect(row.outerHTML).toBe(before);
+        expect(onConversionComplete).not.toHaveBeenCalled();
     });
 
     // The stream merges events that a client has not read yet, so the first one may be the last.
@@ -235,6 +264,94 @@ describe('ActiveConversionsComponent (SSE mode)', () => {
             expect(server.getConversionStatus).not.toHaveBeenCalled();
         });
 
+        it('asks again if the answer may be older than the end', async () => {
+            const [first, second] = [answerLater(), answerLater()];
+            server.getConversionStatus.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+            component.track('conv-1');
+            component.track('fast'); // Has no row yet
+            callbacks.onConnected([]);
+
+            server.getConversionStatus.mockImplementation(async id => runningStatus({ id, state: 'done' }));
+            first.resolve(runningStatus());
+            second.resolve(runningStatus({ id: 'fast' }));
+            await vi.advanceTimersByTimeAsync(0);
+            expect(item('conv-1')?.dataset.state).toBe('done');
+            expect(item('fast')?.dataset.state).toBe('done');
+            expect(server.getConversionStatus).toHaveBeenCalledTimes(4);
+            expect(onConversionComplete).toHaveBeenCalledTimes(2);
+        });
+
+        it('shows a new conversion even if the stream does not report it', async () => {
+            server.getConversionStatus.mockResolvedValue(runningStatus({ id: 'new', state: 'queued' }));
+            component.track('new');
+            await vi.advanceTimersByTimeAsync(0);
+            expect(item('new')?.dataset.state).toBe('queued');
+        });
+
+        it('does not replace what the stream says by an older answer', async () => {
+            const answer = answerLater();
+            server.getConversionStatus.mockReturnValue(answer.promise);
+            component.track('new');
+            callbacks.onStatus(runningStatus({ id: 'new', state: 'downloading' }));
+            answer.resolve(runningStatus({ id: 'new', state: 'queued' }));
+            await vi.advanceTimersByTimeAsync(0);
+            expect(item('new')?.dataset.state).toBe('downloading');
+        });
+
+        it('does not bring back a dismissed conversion', async () => {
+            const failed = runningStatus({ state: 'failed', error: 'it broke' });
+            const list = answerLater<ConversionStatus[]>();
+            server.listActiveConversions.mockReturnValue(list.promise);
+            server.getConversionStatus.mockRejectedValueOnce(new Error('Bad Gateway')).mockResolvedValue(failed);
+            callbacks.onError!(new Event('error'));
+            component.track('conv-1'); // Fails, and is repeated later
+            await vi.advanceTimersByTimeAsync(0);
+
+            callbacks.onStatus(failed);
+            item('conv-1')!.querySelector('button')!.click();
+            list.resolve([runningStatus()]);
+            await vi.advanceTimersByTimeAsync(10000);
+            expect(item('conv-1')).toBeNull();
+            expect(server.getConversionStatus).toHaveBeenCalledOnce();
+        });
+
+        // The page may take a while to notice that the connection is gone
+        it('shows a conversion that ended while nobody listened', async () => {
+            server.listActiveConversions.mockResolvedValue([]);
+            server.getConversionStatus.mockImplementation(async id =>
+                runningStatus({ id, state: 'failed', error: 'File not found' }));
+            component.track('fast');
+            await vi.advanceTimersByTimeAsync(0);
+            expect(item('fast')?.textContent).toContain('File not found');
+        });
+
+        it('asks for nothing after it is destroyed', async () => {
+            const answer = answerLater();
+            server.getConversionStatus.mockRejectedValueOnce(new Error('Bad Gateway')).mockReturnValue(answer.promise);
+            component.track('conv-1'); // Fails, and is repeated later
+            component.track('new');
+            await vi.advanceTimersByTimeAsync(0);
+            component.destroy();
+            answer.resolve(runningStatus({ id: 'new' }));
+            await vi.advanceTimersByTimeAsync(60000);
+            expect(server.getConversionStatus).toHaveBeenCalledTimes(2);
+            expect(item('new')).toBeNull();
+        });
+
+        it('ignores a list from before the last connection', async () => {
+            const old = answerLater<ConversionStatus[]>();
+            server.listActiveConversions.mockReturnValueOnce(old.promise);
+            callbacks.onError!(new Event('error'));
+            callbacks.onConnected(['conv-1']);
+            callbacks.onError!(new Event('error')); // The connection is lost again
+            await vi.advanceTimersByTimeAsync(0);
+            expect(item('conv-1')?.querySelector('.multi-progress-percent')?.textContent).toBe('50%');
+
+            old.resolve([runningStatus({ id: 'ended-meanwhile' })]);
+            await vi.advanceTimersByTimeAsync(0);
+            expect(item('ended-meanwhile')).toBeNull();
+        });
+
         it('ignores a list that is older than the new connection', async () => {
             let answer!: (list: ConversionStatus[]) => void;
             server.listActiveConversions.mockReturnValue(new Promise(resolve => { answer = resolve; }));
@@ -315,6 +432,7 @@ describe('ActiveConversionsComponent (SSE mode)', () => {
         it('asks the server only once and can be repeated if it fails', async () => {
             vi.spyOn(console, 'error').mockImplementation(() => {});
             vi.mocked(apiService.abortConversion).mockClear().mockRejectedValue(new Error('Server busy'));
+            vi.mocked(apiService.getConversionStatus).mockReset().mockResolvedValue(runningStatus());
             button.click();
             button.click();
             expect(apiService.abortConversion).toHaveBeenCalledOnce();
@@ -322,6 +440,18 @@ describe('ActiveConversionsComponent (SSE mode)', () => {
             expect(messageContainer.textContent).toContain('Server busy');
             expect(item.dataset.state).toBe('running');
             expect(button.disabled).toBe(false);
+        });
+
+        it.each(['before', 'after'])('shows no error if the conversion ended %s the server refused', async order => {
+            vi.spyOn(console, 'error').mockImplementation(() => {});
+            const done = runningStatus({ state: 'done' });
+            vi.mocked(apiService.abortConversion).mockRejectedValue(new Error('Conversion already complete'));
+            vi.mocked(apiService.getConversionStatus).mockReset().mockResolvedValue(done);
+            button.click();
+            if (order === 'before') callbacks.onStatus(done);
+            await vi.advanceTimersByTimeAsync(0);
+            expect(item.dataset.state).toBe('done');
+            expect(messageContainer.textContent).toBe('');
         });
     });
 
@@ -383,6 +513,16 @@ describe('ActiveConversionsComponent (polling)', () => {
         expect(row()).toBeNull();
         expect(server.getConversionStatus).toHaveBeenCalledOnce();
         expect(onConversionComplete).toHaveBeenCalledOnce();
+    });
+
+    it('waits for the answer before it asks again', async () => {
+        const list = answerLater<ConversionStatus[]>();
+        server.listActiveConversions.mockClear().mockReturnValueOnce(list.promise);
+        await vi.advanceTimersByTimeAsync(20000);
+        expect(server.listActiveConversions).toHaveBeenCalledOnce();
+        list.resolve([]);
+        await vi.advanceTimersByTimeAsync(2000);
+        expect(server.listActiveConversions).toHaveBeenCalledTimes(2);
     });
 
     it('keeps the rows while the server does not answer', async () => {
