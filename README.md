@@ -162,7 +162,7 @@ server {
 
     location / {
         proxy_pass http://localhost:3000;
-        proxy_set_header Host $host;
+        proxy_set_header Host $http_host; # As the browser sent it, with the port
         proxy_set_header X-Real-IP $remote_addr;
 
         # Pass on uploads, downloads and progress updates as they arrive, without storing them
@@ -179,7 +179,7 @@ server {
 }
 ```
 
-The app compares the `Host` header with the address of the page to recognize its own page. If nginx does not listen on port 80 or 443, use `proxy_set_header Host $host:$server_port;`.
+The app compares the `Host` header with the address of the page to recognize its own page.
 
 Then update your `.env`:
 ```bash
