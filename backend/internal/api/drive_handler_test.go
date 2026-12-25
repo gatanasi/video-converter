@@ -233,6 +233,36 @@ func TestListDriveVideosHandler(t *testing.T) {
 		assert.Equal(t, []models.GoogleDriveFile{{ID: "a"}, {ID: "b"}, {ID: "c"}}, videos)
 	})
 
+	t.Run("sends an empty folder as an empty list", func(t *testing.T) {
+		env := newHandlerTestEnv(t)
+		env.useFakeDrive(t, func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = fmt.Fprint(w, `{"files":[]}`)
+		})
+		res := httptest.NewRecorder()
+
+		env.handler.ListDriveVideosHandler(res, newListRequest("folder-id"))
+
+		assert.Equal(t, http.StatusOK, res.Code)
+		assert.JSONEq(t, `[]`, res.Body.String())
+	})
+
+	// Usually a typing error, or a folder that is not shared. Neither is a fault of the server.
+	t.Run("says that a folder does not exist", func(t *testing.T) {
+		env := newHandlerTestEnv(t)
+		env.useFakeDrive(t, func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = fmt.Fprint(w, `{"error":{"code":404,"message":"File not found: ."}}`)
+		})
+		res := httptest.NewRecorder()
+
+		env.handler.ListDriveVideosHandler(res, newListRequest("folder-id"))
+
+		assert.Equal(t, http.StatusNotFound, res.Code)
+		var response models.ConversionResponse
+		require.NoError(t, json.NewDecoder(res.Body).Decode(&response))
+		assert.Equal(t, "Folder not found, or not shared publicly", response.Error)
+	})
+
 	t.Run("gives up when pages never end", func(t *testing.T) {
 		env := newHandlerTestEnv(t)
 		requests := 0
