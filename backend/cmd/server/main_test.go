@@ -21,6 +21,7 @@ import (
 	"github.com/gatanasi/video-converter/internal/constants"
 	"github.com/gatanasi/video-converter/internal/conversion"
 	"github.com/gatanasi/video-converter/internal/models"
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -313,7 +314,7 @@ func TestShutdown_TellsClientsThatTheirJobsFailed(t *testing.T) {
 		}()
 		synctest.Wait()
 
-		shutdown(server.Server, server.converter)
+		shutdown(server.appServer, server.converter)
 
 		assert.Contains(t, <-received, "the server is shutting down")
 	})
@@ -372,4 +373,44 @@ func TestShutdown_WaitsForHandlersThatWereCutOff(t *testing.T) {
 			})
 		})
 	}
+}
+
+// Starting the server twice must not remove the files that the first process is working on.
+func TestStart_RemovesLeftoversOnlyIfThePortIsFree(t *testing.T) {
+	conf := models.Config{UploadsDir: t.TempDir(), ConvertedDir: t.TempDir()}
+	upload := filepath.Join(conf.UploadsDir, conversion.InputFileName(uuid.NewString(), "clip.mov"))
+	require.NoError(t, os.WriteFile(upload, []byte("video"), 0o600))
+	converter := conversion.NewVideoConverter(1, conversion.NewStore())
+	t.Cleanup(converter.Stop)
+
+	other, err := net.Listen("tcp", ":0")
+	require.NoError(t, err)
+	defer func() { _ = other.Close() }()
+	_, conf.Port, err = net.SplitHostPort(other.Addr().String())
+	require.NoError(t, err)
+	_, err = start(conf, converter)
+	require.Error(t, err)
+	assert.FileExists(t, upload)
+
+	conf.Port = "0" // Any free port
+	listener, err := start(conf, converter)
+	require.NoError(t, err)
+	require.NoError(t, listener.Close())
+	assert.NoFileExists(t, upload)
+}
+
+// A job can wait in the queue for longer than converted files are kept.
+func TestCleanupFiles_KeepsOldUploads(t *testing.T) {
+	conf := models.Config{UploadsDir: t.TempDir(), ConvertedDir: t.TempDir()}
+	upload, converted := filepath.Join(conf.UploadsDir, "clip.mov"), filepath.Join(conf.ConvertedDir, "clip.mp4")
+	old := time.Now().Add(-2 * constants.FileMaxAge)
+	for _, path := range []string{upload, converted} {
+		require.NoError(t, os.WriteFile(path, []byte("video"), 0o600))
+		require.NoError(t, os.Chtimes(path, old, old))
+	}
+
+	cleanupFiles(conf)
+
+	assert.FileExists(t, upload)
+	assert.NoFileExists(t, converted)
 }
