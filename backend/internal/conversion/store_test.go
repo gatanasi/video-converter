@@ -155,13 +155,19 @@ func TestStore_AbortIsRecordedBeforeWorkerIsInterrupted(t *testing.T) {
 
 func TestStore_FinishAndAbortExcludeEachOther(t *testing.T) {
 	store, _ := storeWithJobIn(t, StateFinalizing)
-	aborted := make(chan error)
+	aborted := make(chan error, 1)
 
 	err := store.finish(testJobID, func() error {
 		go func() {
 			_, _, err := store.abort(testJobID)
 			aborted <- err
 		}()
+		select {
+		case err := <-aborted:
+			t.Error("the job was aborted while its video was being published")
+			aborted <- err
+		case <-time.After(50 * time.Millisecond): // Enough for an abort that does not have to wait
+		}
 		return nil
 	})
 
