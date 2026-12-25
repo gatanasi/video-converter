@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -62,7 +63,7 @@ func (l *pipeListener) dial() (net.Conn, error) {
 }
 
 type testServer struct {
-	*http.Server
+	*appServer
 	listener  *pipeListener
 	client    *http.Client
 	converter *conversion.VideoConverter
@@ -204,6 +205,11 @@ func TestServer_DisconnectsStalledClients(t *testing.T) {
 		{"Unfinished headers", "GET / HTTP/1.1\r\nHost: server\r\nX-Slow: ", true, constants.HTTPReadHeaderTimeout},
 		{"Dripped JSON body", jsonHeader, true, constants.HTTPRequestBodyTimeout},
 		{"Stalled upload", partialUpload, false, constants.HTTPStallTimeout},
+		// The handler refuses these without reading the body. net/http then waits for the body.
+		{"Upload with a wrong method", "GET " + api.RouteConvertUpload + " HTTP/1.1\r\nHost: server\r\n" +
+			"Content-Length: 10\r\n\r\n", false, constants.HTTPRequestBodyTimeout},
+		{"Upload that is not a form", "POST " + api.RouteConvertUpload + " HTTP/1.1\r\nHost: server\r\n" +
+			"Content-Type: text/plain\r\nTransfer-Encoding: chunked\r\n\r\n", false, constants.HTTPRequestBodyTimeout},
 	}
 
 	for _, tt := range tests {
@@ -282,7 +288,7 @@ func TestShutdown_EndsEventStreamsPromptly(t *testing.T) {
 		synctest.Wait() // The client has read everything so far and waits for the next event
 
 		start := time.Now()
-		shutdown(server.Server, server.converter)
+		shutdown(server.appServer, server.converter)
 
 		assert.Less(t, time.Since(start), time.Second)
 		assert.NoError(t, <-streamEnd, "the stream was cut off instead of ended")
@@ -323,10 +329,47 @@ func TestShutdown_TimeoutCutsOffRemainingTransfers(t *testing.T) {
 		defer func() { _ = res.Body.Close() }()
 
 		start := time.Now()
-		shutdown(server.Server, server.converter)
+		shutdown(server.appServer, server.converter)
 
 		assert.InDelta(t, constants.ShutdownTimeout.Seconds(), time.Since(start).Seconds(), 1)
 		_, err = io.Copy(io.Discard, res.Body)
 		assert.Error(t, err)
 	})
+}
+
+// A handler that was cut off still has to remove its files. The process must not exit before.
+func TestShutdown_WaitsForHandlersThatWereCutOff(t *testing.T) {
+	for name, tt := range map[string]struct {
+		cleanup      time.Duration
+		wantFinished bool
+		wantDuration time.Duration
+	}{
+		"handler that cleans up": {time.Second, true, constants.ShutdownTimeout + time.Second},
+		"handler that is stuck":  {time.Hour, false, constants.ShutdownTimeout + constants.HandlerExitTimeout},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var finished atomic.Bool
+				server := startServer(t, http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+					_, err := io.Copy(io.Discard, r.Body)
+					assert.Error(t, err)
+					time.Sleep(tt.cleanup)
+					finished.Store(true)
+				}))
+				conn, err := server.listener.dial()
+				require.NoError(t, err)
+				defer func() { _ = conn.Close() }()
+				_, err = io.WriteString(conn, "POST "+api.RouteConvertUpload+" HTTP/1.1\r\nHost: server\r\nContent-Length: 1000000\r\n\r\n")
+				require.NoError(t, err)
+				synctest.Wait() // The handler is reading the body
+
+				start := time.Now()
+				shutdown(server.appServer, server.converter)
+
+				assert.Equal(t, tt.wantFinished, finished.Load())
+				assert.InDelta(t, tt.wantDuration.Seconds(), time.Since(start).Seconds(), 0.5)
+				time.Sleep(tt.cleanup) // A goroutine must not outlive its bubble
+			})
+		})
+	}
 }

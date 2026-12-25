@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -84,7 +85,7 @@ func main() {
 // shutdown ends all jobs, then all connections. Jobs come first so that their files are
 // removed even if the process is killed during the rest, and so that connected clients still
 // see the jobs fail.
-func shutdown(server *http.Server, converter *conversion.VideoConverter) {
+func shutdown(server *appServer, converter *conversion.VideoConverter) {
 	converter.Stop()
 
 	ctx, cancel := context.WithTimeout(context.Background(), constants.ShutdownTimeout)
@@ -92,18 +93,37 @@ func shutdown(server *http.Server, converter *conversion.VideoConverter) {
 	if err := server.Shutdown(ctx); err != nil {
 		log.Printf("WARN: Cutting off requests that are still open after %v: %v", constants.ShutdownTimeout, err)
 		_ = server.Close()
+
+		// Close does not wait for the handlers. They notice that their connection is gone, and
+		// then remove what they have received so far.
+		deadline := time.Now().Add(constants.HandlerExitTimeout)
+		for server.requests.Load() > 0 && time.Now().Before(deadline) {
+			time.Sleep(10 * time.Millisecond)
+		}
 	}
+}
+
+// appServer is an http.Server that knows how many requests are being handled.
+type appServer struct {
+	*http.Server
+	requests atomic.Int64
 }
 
 // newServer creates the HTTP server for handler. It sets no ReadTimeout or WriteTimeout,
 // because those cover a whole transfer; middleware.Deadlines limits stalled clients instead.
-func newServer(conf models.Config, handler http.Handler) *http.Server {
+func newServer(conf models.Config, handler http.Handler) *appServer {
 	// Shutdown waits for open requests, and an event stream ends only when its request
 	// context does.
 	ctx, cancel := context.WithCancel(context.Background())
-	server := &http.Server{
-		Addr:              ":" + conf.Port,
-		Handler:           middleware.Deadlines(api.RouteConvertUpload, middleware.CORS(handler)),
+	handler = middleware.Deadlines(api.RouteConvertUpload, middleware.CORS(handler))
+	server := &appServer{}
+	server.Server = &http.Server{
+		Addr: ":" + conf.Port,
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			server.requests.Add(1)
+			defer server.requests.Add(-1)
+			handler.ServeHTTP(w, r)
+		}),
 		ReadHeaderTimeout: constants.HTTPReadHeaderTimeout,
 		IdleTimeout:       constants.HTTPIdleTimeout,
 		BaseContext:       func(net.Listener) context.Context { return ctx },
