@@ -86,17 +86,27 @@ func CORS(next http.Handler) http.Handler {
 
 // isOwnPage reports whether a request comes from a page of this server. Browsers send an Origin
 // header with every POST and DELETE, also to the page's own server. This is the rule of
-// http.CrossOriginProtection: one of the following must be true.
-//   - The browser says so in Sec-Fetch-Site. Pages cannot set this header. Browsers send it only
+// http.CrossOriginProtection:
+//   - If there is a Sec-Fetch-Site header, it decides. Pages cannot set it. Browsers send it only
 //     over HTTPS and to localhost.
-//   - The host and port in Origin are those in the Host header. A default port may be missing.
+//   - Else the host and port in Origin must be those in the Host header. A default port may be
+//     missing. The scheme is not compared, because the server does not know it behind a proxy that
+//     terminates TLS.
 //
-// The scheme is not compared, because the server does not know it behind a proxy that terminates
-// TLS. Forwarded headers are not used: without a proxy, they could come from anyone.
+// Forwarded headers are not used: without a proxy, they could come from anyone.
+//
+// Like that rule, this one does not stop a website whose own name points at this server (DNS
+// rebinding). That would take a list of the server's names, and with an incomplete list the own
+// page would not work.
 func isOwnPage(r *http.Request) bool {
-	if r.Header.Get("Sec-Fetch-Site") == "same-origin" {
+	switch r.Header.Get("Sec-Fetch-Site") {
+	case "same-origin", "none":
 		return true
+	case "":
+	default:
+		return false
 	}
+
 	origin, err := url.Parse(r.Header.Get("Origin"))
 	if err != nil || origin.Host == "" {
 		return false
@@ -107,6 +117,8 @@ func isOwnPage(r *http.Request) bool {
 		host = strings.TrimSuffix(host, ":80")
 	case "https":
 		host = strings.TrimSuffix(host, ":443")
+	default:
+		return false
 	}
 	return strings.EqualFold(origin.Host, host)
 }
