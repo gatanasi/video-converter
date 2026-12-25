@@ -1,6 +1,7 @@
 package conversion
 
 import (
+	"runtime"
 	"strings"
 	"testing"
 
@@ -31,6 +32,12 @@ func TestEncoderThreads(t *testing.T) {
 		assert.Equal(t, tt.want, got, "%d CPUs, %d workers", tt.cpus, tt.workers)
 		assert.LessOrEqual(t, got*tt.workers, max(tt.cpus, tt.workers), "%d CPUs, %d workers", tt.cpus, tt.workers)
 	}
+}
+
+// GOMAXPROCS is the CPU limit of a container, if there is one.
+func TestNewVideoConverter_SharesTheAvailableCPUs(t *testing.T) {
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(4))
+	assert.Equal(t, 2, NewVideoConverter(2, 0, NewStore()).encoderThreads)
 }
 
 // x265 takes the size of its thread pool only from its own option, not from ffmpeg's -threads.
