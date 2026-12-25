@@ -127,7 +127,9 @@ func TestStop_KeepsFinishedVideoWhenExiftoolIsInterrupted(t *testing.T) {
 	putInPath(t, "ffprobe", "exit 1")
 	putInPath(t, "ffmpeg", `for output; do :; done
 echo finished > "$output"`)
-	putInPath(t, "exiftool", fmt.Sprintf(`trap 'exit 1' INT
+	// Like the real exiftool, which cleans up only on SIGINT
+	putInPath(t, "exiftool", fmt.Sprintf(`trap '' TERM
+trap 'exit 1' INT
 touch '%s'
 while :; do sleep 0.02; done`, exiftoolStarted))
 
