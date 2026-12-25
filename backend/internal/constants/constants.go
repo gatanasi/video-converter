@@ -72,6 +72,10 @@ const (
 	// arriving. A user can select a whole Google Drive folder at once.
 	MaxQueuedJobs = 1000
 
+	// MaxQueuedUploads is how many of these jobs may be uploads. Each of them holds up to
+	// MAX_FILE_SIZE_MB of disk space while it waits, unlike a video on Google Drive.
+	MaxQueuedUploads = 10
+
 	// EndedJobRetention is how long the status of a job can still be read after the job has
 	// ended. A browser that lost its connection needs it to find out what happened.
 	EndedJobRetention = time.Hour

@@ -214,6 +214,34 @@ func TestStore_QueueIsBounded(t *testing.T) {
 	assert.ErrorIs(t, store.Enqueue(Job{ID: "c"}), ErrQueueFull)
 }
 
+// An upload is on the disk while it waits. A video on Google Drive is not.
+func TestStore_WaitingUploadsAreLimited(t *testing.T) {
+	store := NewStore()
+	for i := range constants.MaxQueuedUploads - 1 {
+		require.NoError(t, store.Enqueue(Job{ID: fmt.Sprintf("upload-%d", i)}))
+	}
+	last, err := store.Reserve()
+	require.NoError(t, err)
+
+	_, err = store.Reserve()
+	assert.ErrorIs(t, err, ErrQueueFull, "an upload that is still arriving has to count too")
+	for i := range 2 * constants.MaxQueuedUploads {
+		require.NoError(t, store.Enqueue(Job{ID: fmt.Sprintf("drive-%d", i), Download: noDownload}))
+	}
+
+	last.Release()
+	place, err := store.Reserve()
+	require.NoError(t, err, "downloads must not take the places of uploads")
+	require.NoError(t, place.Enqueue(Job{ID: "last"}))
+	_, err = store.Reserve()
+	assert.ErrorIs(t, err, ErrQueueFull)
+
+	_, job, _ := store.next()
+	require.Equal(t, "upload-0", job.ID)
+	_, err = store.Reserve()
+	assert.NoError(t, err, "an upload that is being converted does not wait any more")
+}
+
 // Workers, aborting users, and fast and slow subscribers all use the store at once. Run it with
 // -race.
 func TestStore_ConcurrentUse(t *testing.T) {
