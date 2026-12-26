@@ -115,7 +115,11 @@ func (h *Handler) ListDriveVideosHandler(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	if err != nil {
-		log.Printf("ERROR: Failed to list videos from Google Drive: %v", err)
+		level := "ERROR"
+		if r.Context().Err() != nil { // The browser has gone, which is not a fault
+			level = "WARN"
+		}
+		log.Printf("%s: Failed to list videos from Google Drive: %v", level, err)
 		h.sendErrorResponse(w, "Failed to list videos from Google Drive", http.StatusInternalServerError)
 		return
 	}
@@ -177,6 +181,7 @@ func (h *Handler) ConvertFromDriveHandler(w http.ResponseWriter, r *http.Request
 	var request models.DriveConversionRequest
 	r.Body = http.MaxBytesReader(w, r.Body, constants.MaxJSONRequestSize)
 	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+		closeIfTooLarge(w, err)
 		log.Printf("WARN: Failed to parse request: %v", err)
 		h.sendErrorResponse(w, "Failed to parse request", http.StatusBadRequest)
 		return
@@ -305,6 +310,7 @@ func (h *Handler) receiveUpload(r *http.Request, conversionID string) (form uplo
 
 // sendUploadError tells the client why its upload could not be received.
 func (h *Handler) sendUploadError(w http.ResponseWriter, err error) {
+	closeIfTooLarge(w, err)
 	log.Printf("WARN: Upload failed: %v", err)
 	var formTooLarge *http.MaxBytesError
 	var fileError *fs.PathError
@@ -331,6 +337,16 @@ func (h *Handler) sendQueueError(w http.ResponseWriter, err error) {
 		errMsg = "Server is shutting down"
 	}
 	h.sendErrorResponse(w, errMsg, http.StatusServiceUnavailable)
+}
+
+// closeIfTooLarge must be called before the answer to a request that failed with err. If the
+// body was over a size limit, it makes net/http answer at once and then close the connection.
+// Otherwise net/http first waits for the rest of the body, which the client may never send.
+func closeIfTooLarge(w http.ResponseWriter, err error) {
+	var bodyTooLarge *http.MaxBytesError
+	if errors.As(err, &bodyTooLarge) {
+		w.Header().Set("Connection", "close")
+	}
 }
 
 // StatusHandler returns the status of a conversion job.

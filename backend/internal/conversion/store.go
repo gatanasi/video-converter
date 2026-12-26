@@ -53,8 +53,8 @@ func NewStore() *Store {
 	return s
 }
 
-// Enqueue adds a job, which then belongs to the store and its workers. If it returns an error,
-// the input file still belongs to the caller.
+// Enqueue adds a job that gets its input with Job.Download. The job then belongs to the store and
+// its workers. An upload has to go through Reserve, because only that enforces MaxQueuedUploads.
 func (s *Store) Enqueue(description Job) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -92,8 +92,8 @@ func (s *Store) Reserve() (*Place, error) {
 	return &Place{store: s, held: true}, nil
 }
 
-// Enqueue puts a job in the reserved place. It is like Store.Enqueue, but fails only if the
-// converter was stopped in the meantime.
+// Enqueue puts the job of the upload in the reserved place. It fails only if the converter was
+// stopped in the meantime. The input file then still belongs to the caller.
 func (p *Place) Enqueue(description Job) error {
 	p.store.mu.Lock()
 	defer p.store.mu.Unlock()
