@@ -181,6 +181,7 @@ View all versions: [Releases](https://github.com/gatanasi/video-converter/releas
 ```bash
 docker run -d \
   --name video-converter \
+  --stop-timeout 30 \
   -p 3000:3000 \
   -e GOOGLE_DRIVE_API_KEY="your_api_key" \
   -e ALLOWED_ORIGINS="http://localhost:8080" \
@@ -188,6 +189,8 @@ docker run -d \
   -v ./converted:/app/converted \
   ghcr.io/gatanasi/video-converter:latest
 ```
+
+`--stop-timeout 30` gives the server time to stop conversions and clean up; Docker's default is 10 seconds.
 
 ## 📚 Additional Documentation
 
