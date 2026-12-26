@@ -161,7 +161,11 @@ func (h *Handler) ListDriveVideosHandler(w http.ResponseWriter, r *http.Request)
 	}
 	if err != nil {
 		genericErrMsg := "Failed to list videos from Google Drive"
-		log.Printf("ERROR: %s: %v", genericErrMsg, err)
+		level := "ERROR"
+		if r.Context().Err() != nil { // The browser has gone, which is not a fault
+			level = "WARN"
+		}
+		log.Printf("%s: %s: %v", level, genericErrMsg, err)
 		h.sendErrorResponse(w, genericErrMsg, http.StatusInternalServerError)
 		return
 	}
