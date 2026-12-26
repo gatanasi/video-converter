@@ -359,6 +359,7 @@ func (h *Handler) ConvertFromDriveHandler(w http.ResponseWriter, r *http.Request
 	var request models.DriveConversionRequest
 	r.Body = http.MaxBytesReader(w, r.Body, constants.MaxJSONRequestSize)
 	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+		closeIfTooLarge(w, err)
 		errMsg := fmt.Sprintf("Failed to parse request: %v", err)
 		log.Printf("WARN: %s", errMsg)
 		h.sendErrorResponse(w, errMsg, http.StatusBadRequest)
@@ -475,6 +476,7 @@ func (h *Handler) UploadConvertHandler(w http.ResponseWriter, r *http.Request) {
 	// Parse the multipart form data
 	// Use a reasonable limit for memory usage during parsing (e.g., 32MB)
 	if err := r.ParseMultipartForm(constants.MultipartMemoryLimit); err != nil {
+		closeIfTooLarge(w, err)
 		if errors.Is(err, http.ErrMissingBoundary) {
 			h.sendErrorResponse(w, "Invalid request: Missing multipart boundary", http.StatusBadRequest)
 		} else if errors.Is(err, http.ErrNotMultipart) {
@@ -646,6 +648,16 @@ func (h *Handler) sendQueueError(w http.ResponseWriter, err error) {
 		errMsg = "Server is shutting down"
 	}
 	h.sendErrorResponse(w, errMsg, http.StatusServiceUnavailable)
+}
+
+// closeIfTooLarge must be called before the answer to a request that failed with err. If the
+// body was over a size limit, it makes net/http answer at once and then close the connection.
+// Otherwise net/http first waits for the rest of the body, which the client may never send.
+func closeIfTooLarge(w http.ResponseWriter, err error) {
+	var bodyTooLarge *http.MaxBytesError
+	if errors.As(err, &bodyTooLarge) {
+		w.Header().Set("Connection", "close")
+	}
 }
 
 // StatusHandler returns the status of a conversion job.
