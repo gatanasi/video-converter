@@ -1,5 +1,22 @@
 # Changelog
 
+## [3.1.1](https://github.com/gatanasi/video-converter/compare/v3.1.0...v3.1.1) (2026-12-26)
+
+
+### Bug Fixes
+
+* **backend:** give each conversion job one owner so it can always be aborted ([#419](https://github.com/gatanasi/video-converter/issues/419)) ([86099c6](https://github.com/gatanasi/video-converter/commit/86099c621a68e513ef2ebf94437233f5d3c53688))
+* **backend:** limit reverse memory and encoder threads, allow the app's own page in CORS ([#422](https://github.com/gatanasi/video-converter/issues/422)) ([f8131df](https://github.com/gatanasi/video-converter/commit/f8131dfe5c7296baafa862549e05e0d717aa2625))
+* **backend:** stop cutting off slow transfers and shut down cleanly ([#417](https://github.com/gatanasi/video-converter/issues/417)) ([dea39f4](https://github.com/gatanasi/video-converter/commit/dea39f4d399ffb48fca1bd89bd05c7fd7e158b08))
+* **backend:** stop leaking the Drive API key and returning another job's video ([#416](https://github.com/gatanasi/video-converter/issues/416)) ([0c6d2d5](https://github.com/gatanasi/video-converter/commit/0c6d2d527bd015b035890e9b6a487e2dcc243edf))
+* **frontend:** follow conversion states from the server and recover after a lost connection ([#421](https://github.com/gatanasi/video-converter/issues/421)) ([7fa9e1a](https://github.com/gatanasi/video-converter/commit/7fa9e1a0af123ae2706053d38d8f2c499e5b3946))
+
+
+### Miscellaneous Chores
+
+* **deps:** lock file maintenance ([#413](https://github.com/gatanasi/video-converter/issues/413)) ([ec34b37](https://github.com/gatanasi/video-converter/commit/ec34b37eb3694626161c9eb615cb0ea1b780be07))
+* **deps:** lock file maintenance ([#415](https://github.com/gatanasi/video-converter/issues/415)) ([80cd917](https://github.com/gatanasi/video-converter/commit/80cd91730e52c82f064827d225201cfc7cbe7628))
+
 ## [3.1.0](https://github.com/gatanasi/video-converter/compare/v3.0.4...v3.1.0) (2026-12-13)
 
 
