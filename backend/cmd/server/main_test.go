@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"log"
 	"mime/multipart"
 	"net"
 	"net/http"
@@ -372,6 +373,10 @@ func TestShutdown_WaitsForHandlersThatWereCutOff(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
+				var logs bytes.Buffer
+				original := log.Writer()
+				log.SetOutput(&logs)
+				t.Cleanup(func() { log.SetOutput(original) })
 				var finished atomic.Bool
 				server := startServer(t, http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 					_, err := io.Copy(io.Discard, r.Body)
@@ -391,6 +396,7 @@ func TestShutdown_WaitsForHandlersThatWereCutOff(t *testing.T) {
 
 				assert.Equal(t, tt.wantFinished, finished.Load())
 				assert.InDelta(t, tt.wantDuration.Seconds(), time.Since(start).Seconds(), 0.5)
+				assert.Equal(t, !tt.wantFinished, strings.Contains(logs.String(), "1 request handler(s) still running"), logs.String())
 				time.Sleep(tt.cleanup) // A goroutine must not outlive its bubble
 			})
 		})
