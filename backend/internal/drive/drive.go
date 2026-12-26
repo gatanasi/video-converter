@@ -2,46 +2,106 @@
 package drive
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
 	"net/http"
 	"net/url"
 	"os"
+	"strings"
+	"time"
 
 	"github.com/gatanasi/video-converter/internal/constants"
+	"github.com/gatanasi/video-converter/internal/models"
 	"github.com/gatanasi/video-converter/internal/utils"
 )
 
-const (
-	driveAPIBaseURL = "https://www.googleapis.com/drive/v3/files"
-)
+// apiKeyHeader carries the API key. The key must stay out of URLs because net/http puts
+// the full URL in its errors, which are logged.
+const apiKeyHeader = "X-Goog-Api-Key"
 
-// DownloadFile downloads a file from Google Drive, respecting size limits.
-func DownloadFile(fileID, apiKey, destinationPath string, maxFileSize int64) error {
-	log.Printf("Attempting download: File ID %s to %s", fileID, destinationPath)
-	downloadURL := fmt.Sprintf("%s/%s?alt=media&key=%s", driveAPIBaseURL, fileID, apiKey)
+// maxListPages stops ListVideos if Drive keeps returning another page token.
+const maxListPages = 100
 
-	req, err := http.NewRequest("GET", downloadURL, nil)
+// maxErrorBodySize is how much of an error response is read. Google's are much smaller.
+const maxErrorBodySize = 64 << 10
+
+// ErrNotFound is returned for a file or folder that does not exist or is not shared publicly.
+var ErrNotFound = errors.New("not found in Google Drive")
+
+// queryEscaper escapes a value for a quoted string in a Drive search query.
+var queryEscaper = strings.NewReplacer(`\`, `\\`, `'`, `\'`)
+
+// Client reads files from Google Drive with an API key.
+type Client struct {
+	APIKey  string
+	BaseURL string // Drive "files" endpoint; tests point it at a local server
+}
+
+// NewClient creates a client for the public Google Drive API.
+func NewClient(apiKey string) *Client {
+	// net/http sends the key without surrounding spaces. It has to be known in the same form, or
+	// it cannot be found in an error message to redact it.
+	return &Client{APIKey: strings.TrimSpace(apiKey), BaseURL: "https://www.googleapis.com/drive/v3/files"}
+}
+
+// get requests an address of the Drive API. If there is no error, the status is 200 and the caller has
+// to close the body. action describes the request in errors.
+func (c *Client) get(ctx context.Context, address string, timeout time.Duration, action string) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
 	if err != nil {
-		return fmt.Errorf("failed to create download request for file ID %s: %w", fileID, err)
+		return nil, fmt.Errorf("%s: %w", action, err)
 	}
+	req.Header.Set(apiKeyHeader, c.APIKey)
 
-	client := &http.Client{Timeout: constants.DriveAPIDownloadTimeout}
+	client := &http.Client{Timeout: timeout, CheckRedirect: checkRedirect}
 	resp, err := client.Do(req)
 	if err != nil {
-		return fmt.Errorf("download request failed for file ID %s: %w", fileID, err)
+		return nil, fmt.Errorf("%s: %w", action, err)
 	}
-	defer func() {
-		if closeErr := resp.Body.Close(); closeErr != nil {
-			log.Printf("WARN: Error closing response body for file ID %s download: %v", fileID, closeErr)
-		}
-	}()
-
 	if resp.StatusCode != http.StatusOK {
-		return handleDriveAPIError(resp, fmt.Sprintf("download failed for file ID %s", fileID))
+		defer closeBody(resp, action)
+		return nil, c.responseError(resp, action)
 	}
+	return resp, nil
+}
+
+// checkRedirect keeps the API key from other hosts. On a redirect, net/http copies all headers of
+// the first request except for a few that it knows to be secret. Like those, the key is not sent
+// again after a redirect to another host, even if the next one leads back.
+func checkRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= 10 { // The limit of net/http, which this function replaces
+		return errors.New("stopped after 10 redirects")
+	}
+	for _, earlier := range via {
+		if req.URL.Scheme != earlier.URL.Scheme || req.URL.Host != earlier.URL.Host {
+			req.Header.Del(apiKeyHeader)
+		}
+	}
+	return nil
+}
+
+func closeBody(resp *http.Response, action string) {
+	if err := resp.Body.Close(); err != nil {
+		log.Printf("WARN: %s: error closing the response: %v", action, err)
+	}
+}
+
+// DownloadFile downloads a file from Google Drive, respecting size limits.
+func (c *Client) DownloadFile(fileID, destinationPath string, maxFileSize int64) error {
+	log.Printf("Attempting download: File ID %s to %s", fileID, destinationPath)
+	downloadURL := fmt.Sprintf("%s/%s?alt=media", c.BaseURL, url.PathEscape(fileID))
+
+	action := fmt.Sprintf("download of file ID %s", fileID)
+	resp, err := c.get(context.Background(), downloadURL, constants.DriveAPIDownloadTimeout, action)
+	if err != nil {
+		return err
+	}
+	defer closeBody(resp, action)
 
 	// Check Content-Length header against max size *before* writing to disk
 	contentLength := resp.ContentLength // Can be -1 if unknown
@@ -86,55 +146,63 @@ func DownloadFile(fileID, apiKey, destinationPath string, maxFileSize int64) err
 	return nil
 }
 
-// ListVideos lists video files within a specific Google Drive folder.
-func ListVideos(folderID string, apiKey string) ([]byte, error) {
+// ListVideos lists video files within a specific Google Drive folder, until ctx is cancelled.
+func (c *Client) ListVideos(ctx context.Context, folderID string) ([]*models.GoogleDriveFile, error) {
+	ctx, cancel := context.WithTimeout(ctx, constants.DriveAPIListTimeout)
+	defer cancel()
+
 	queryParams := url.Values{}
 	// Query for video mime types within the specified parent folder
-	queryParams.Set("q", fmt.Sprintf("'%s' in parents and mimeType contains 'video'", folderID))
+	queryParams.Set("q", fmt.Sprintf("'%s' in parents and mimeType contains 'video'", queryEscaper.Replace(folderID)))
 	// Request specific fields to minimize response size
-	queryParams.Set("fields", "files(id,name,mimeType,modifiedTime,size)")
-	queryParams.Set("orderBy", "name") // Order results by name
-	queryParams.Set("key", apiKey)
+	queryParams.Set("fields", "nextPageToken,files(id,name,mimeType,modifiedTime,size)")
+	queryParams.Set("orderBy", "name")  // Order results by name
+	queryParams.Set("pageSize", "1000") // The maximum Drive allows
 
-	listURL := driveAPIBaseURL + "?" + queryParams.Encode()
-
-	req, err := http.NewRequest("GET", listURL, nil)
-	if err != nil {
-		return nil, fmt.Errorf("failed to create list request for folder %s: %w", folderID, err)
-	}
-
-	client := &http.Client{Timeout: constants.DriveAPIRequestTimeout}
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("list request failed for folder %s: %w", folderID, err)
-	}
-	defer func() {
-		if closeErr := resp.Body.Close(); closeErr != nil {
-			log.Printf("WARN: Error closing response body for folder %s list: %v", folderID, closeErr)
+	videos := []*models.GoogleDriveFile{} // Not nil, so an empty folder is sent as []
+	for range maxListPages {
+		page, err := c.listPage(ctx, folderID, queryParams)
+		if err != nil {
+			return nil, err
 		}
-	}()
+		videos = append(videos, page.Files...)
+		if page.NextPageToken == "" {
+			return videos, nil
+		}
+		queryParams.Set("pageToken", page.NextPageToken)
+	}
+	return nil, fmt.Errorf("listing folder %s did not end after %d pages", folderID, maxListPages)
+}
+
+// listPage requests a single page of a file listing.
+func (c *Client) listPage(ctx context.Context, folderID string, queryParams url.Values) (*models.GoogleDriveFileList, error) {
+	action := fmt.Sprintf("listing of folder %s", folderID)
+	resp, err := c.get(ctx, c.BaseURL+"?"+queryParams.Encode(), constants.DriveAPIRequestTimeout, action)
+	if err != nil {
+		return nil, err
+	}
+	defer closeBody(resp, action)
 
 	bodyBytes, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return nil, fmt.Errorf("failed to read list response body for folder %s: %w", folderID, err)
+		return nil, fmt.Errorf("%s: failed to read the response: %w", action, err)
 	}
-
-	if resp.StatusCode != http.StatusOK {
-		// Reuse error handling logic, passing the raw body bytes
-		return nil, handleDriveAPIErrorResponse(resp.StatusCode, resp.Status, bodyBytes, fmt.Sprintf("list videos failed for folder %s", folderID))
+	var page models.GoogleDriveFileList
+	if err := json.Unmarshal(bodyBytes, &page); err != nil {
+		return nil, fmt.Errorf("%s: failed to parse the response: %w", action, err)
 	}
-
-	return bodyBytes, nil
+	return &page, nil
 }
 
-// handleDriveAPIError parses Google Drive API error responses.
-func handleDriveAPIError(resp *http.Response, contextMsg string) error {
-	bodyBytes, _ := io.ReadAll(resp.Body) // Read body even on error
-	return handleDriveAPIErrorResponse(resp.StatusCode, resp.Status, bodyBytes, contextMsg)
-}
+// responseError describes a response that is not 200, with Google's message if there is one.
+func (c *Client) responseError(resp *http.Response, action string) error {
+	bodyBytes, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBodySize)) // Use what there is
 
-// handleDriveAPIErrorResponse processes status code and body for errors.
-func handleDriveAPIErrorResponse(statusCode int, status string, bodyBytes []byte, contextMsg string) error {
+	// Some Google messages name the key ("Consumer 'api_key:...' has been suspended").
+	if c.APIKey != "" {
+		bodyBytes = bytes.ReplaceAll(bodyBytes, []byte(c.APIKey), []byte("[REDACTED]"))
+	}
+
 	var googleError struct {
 		Error struct {
 			Message string `json:"message"`
@@ -147,9 +215,9 @@ func handleDriveAPIErrorResponse(statusCode int, status string, bodyBytes []byte
 		log.Printf("Failed to parse Google API error response: %v", err)
 	}
 
-	errMsg := fmt.Sprintf("%s: %s", contextMsg, status)
+	errMsg := fmt.Sprintf("%s: %s", action, resp.Status)
 	if googleError.Error.Message != "" {
-		errMsg = fmt.Sprintf("%s: %s (Code: %d)", contextMsg, googleError.Error.Message, googleError.Error.Code)
+		errMsg = fmt.Sprintf("%s: %s (Code: %d)", action, googleError.Error.Message, googleError.Error.Code)
 	} else if len(bodyBytes) > 0 {
 		// Include raw body snippet if JSON parsing failed but body exists
 		bodySnippet := string(bodyBytes)
@@ -162,5 +230,8 @@ func handleDriveAPIErrorResponse(statusCode int, status string, bodyBytes []byte
 	// Log the detailed error
 	log.Printf("Google Drive API Error: %s", errMsg)
 
-	return fmt.Errorf("%s", errMsg) // Use a constant format string with the variable as argument
+	if resp.StatusCode == http.StatusNotFound {
+		return fmt.Errorf("%w: %s", ErrNotFound, errMsg)
+	}
+	return errors.New(errMsg)
 }

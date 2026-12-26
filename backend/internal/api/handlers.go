@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"sort"
 	"strconv"
@@ -25,11 +26,15 @@ import (
 	"github.com/google/uuid"
 )
 
+// driveIDPattern matches Google Drive file and folder IDs.
+var driveIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
+
 // Handler encapsulates dependencies for API handlers.
 type Handler struct {
 	Config    models.Config
 	Converter *conversion.VideoConverter
 	Store     *conversion.Store
+	Drive     *drive.Client
 }
 
 // NewHandler creates a new API handler.
@@ -38,6 +43,7 @@ func NewHandler(config models.Config, converter *conversion.VideoConverter, stor
 		Config:    config,
 		Converter: converter,
 		Store:     store,
+		Drive:     drive.NewClient(config.GoogleDriveAPIKey),
 	}
 }
 
@@ -141,25 +147,30 @@ func (h *Handler) ListDriveVideosHandler(w http.ResponseWriter, r *http.Request)
 		h.sendErrorResponse(w, "Missing 'folderId' query parameter", http.StatusBadRequest)
 		return
 	}
+	if !driveIDPattern.MatchString(folderID) {
+		h.sendErrorResponse(w, "Invalid 'folderId' query parameter", http.StatusBadRequest)
+		return
+	}
 
 	log.Printf("Listing videos for folder: %s", folderID)
-	responseBytes, err := drive.ListVideos(folderID, h.Config.GoogleDriveAPIKey)
+	videos, err := h.Drive.ListVideos(r.Context(), folderID)
+	if errors.Is(err, drive.ErrNotFound) {
+		log.Printf("WARN: Failed to list videos from Google Drive: %v", err)
+		h.sendErrorResponse(w, "Folder not found, or not shared publicly", http.StatusNotFound)
+		return
+	}
 	if err != nil {
-		errMsg := fmt.Sprintf("Failed to list videos from Google Drive: %v", err)
-		log.Printf("ERROR: %s", errMsg)
-		h.sendErrorResponse(w, errMsg, http.StatusInternalServerError)
+		genericErrMsg := "Failed to list videos from Google Drive"
+		level := "ERROR"
+		if r.Context().Err() != nil { // The browser has gone, which is not a fault
+			level = "WARN"
+		}
+		log.Printf("%s: %s: %v", level, genericErrMsg, err)
+		h.sendErrorResponse(w, genericErrMsg, http.StatusInternalServerError)
 		return
 	}
 
-	var fileList models.GoogleDriveFileList
-	if err := json.Unmarshal(responseBytes, &fileList); err != nil {
-		errMsg := fmt.Sprintf("Failed to parse response from Google Drive: %v", err)
-		log.Printf("ERROR: %s", errMsg)
-		h.sendErrorResponse(w, errMsg, http.StatusInternalServerError)
-		return
-	}
-
-	h.sendJSONResponse(w, fileList.Files, http.StatusOK)
+	h.sendJSONResponse(w, videos, http.StatusOK)
 }
 
 // isPathWithinBase checks if the targetPath is safely within the baseDir.
@@ -227,8 +238,8 @@ func (h *Handler) resolveAndValidatePaths(baseFileName, targetFormat, conversion
 	// Generate relative filenames using conversionID for uniqueness
 	fileNameWithoutExt := strings.TrimSuffix(baseFileName, filepath.Ext(baseFileName))
 	inputFileName := fmt.Sprintf("%s-%s", conversionID, baseFileName)
-	// Use only the first 3 chars of UUID for the output filename
-	shortID := conversionID[:3]
+	// The first 8 characters of the UUID keep output names short and collisions very unlikely
+	shortID := conversionID[:8]
 	outputFileName := fmt.Sprintf("%s-%s.%s", fileNameWithoutExt, shortID, targetFormat)
 
 	// Resolve and validate input path
@@ -362,6 +373,10 @@ func (h *Handler) ConvertFromDriveHandler(w http.ResponseWriter, r *http.Request
 		h.sendErrorResponse(w, "Missing required fields: fileId, fileName, targetFormat", http.StatusBadRequest)
 		return
 	}
+	if !driveIDPattern.MatchString(request.FileID) {
+		h.sendErrorResponse(w, "Invalid fileId", http.StatusBadRequest)
+		return
+	}
 
 	validFormats := map[string]bool{"mov": true, "mp4": true}
 	if !validFormats[request.TargetFormat] {
@@ -401,7 +416,7 @@ func (h *Handler) ConvertFromDriveHandler(w http.ResponseWriter, r *http.Request
 	h.Store.SetStatus(conversionID, status)
 
 	log.Printf("Starting download for job %s (File ID: %s) to %s", conversionID, request.FileID, uploadedFilePath)
-	if err := drive.DownloadFile(request.FileID, h.Config.GoogleDriveAPIKey, uploadedFilePath, h.Config.MaxFileSize); err != nil {
+	if err := h.Drive.DownloadFile(request.FileID, uploadedFilePath, h.Config.MaxFileSize); err != nil {
 		errMsg := fmt.Sprintf("Failed to download file from Google Drive: %v", err)
 		log.Printf("ERROR [job %s]: %s", conversionID, errMsg)
 		genericErrMsg := "Failed to download file from Google Drive"

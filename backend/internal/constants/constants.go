@@ -83,6 +83,9 @@ const (
 	// DriveAPIRequestTimeout is the timeout for standard Drive API requests
 	DriveAPIRequestTimeout = 30 * time.Second
 
+	// DriveAPIListTimeout is the timeout for listing a folder, which can take many requests
+	DriveAPIListTimeout = 2 * time.Minute
+
 	// DriveAPIDownloadTimeout is the timeout for file download operations
 	DriveAPIDownloadTimeout = 20 * time.Minute
 )

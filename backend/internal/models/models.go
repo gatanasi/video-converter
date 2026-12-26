@@ -99,7 +99,8 @@ type GoogleDriveFile struct {
 
 // GoogleDriveFileList is the structure returned by the Google Drive API list endpoint.
 type GoogleDriveFileList struct {
-	Files []*GoogleDriveFile `json:"files"`
+	Files         []*GoogleDriveFile `json:"files"`
+	NextPageToken string             `json:"nextPageToken"` // Empty on the last page
 }
 
 // FileInfo represents metadata for a locally stored (converted) file.
