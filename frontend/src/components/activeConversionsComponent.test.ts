@@ -190,6 +190,13 @@ describe('ActiveConversionsComponent (SSE mode)', () => {
         expect(container.querySelector('.multi-progress-item')?.textContent).toContain('Library');
     });
 
+    it('says nothing when the server forgets a conversion that the page never showed', () => {
+        callbacks.onRemoval('unknown');
+        expect(messageContainer.textContent).toBe('');
+        expect(container.classList.contains('hidden')).toBe(true);
+        expect(onConversionComplete).not.toHaveBeenCalled();
+    });
+
     describe('after the connection was lost', () => {
         const server = vi.mocked(apiService);
         const item = (id: string) => container.querySelector<HTMLElement>(`[data-id=${id}]`);
@@ -286,6 +293,17 @@ describe('ActiveConversionsComponent (SSE mode)', () => {
             component.track('new');
             await vi.advanceTimersByTimeAsync(0);
             expect(item('new')?.dataset.state).toBe('queued');
+        });
+
+        it('says so when the server restarts before it tells anything about a new conversion', async () => {
+            server.getConversionStatus.mockRejectedValueOnce(new Error('Bad Gateway')).mockResolvedValue(null);
+            component.track('new');
+            await vi.advanceTimersByTimeAsync(0);
+            expect(messageContainer.textContent).toBe('');
+            await vi.advanceTimersByTimeAsync(2000);
+            expect(item('new')).toBeNull();
+            expect(messageContainer.querySelector('.warning')?.textContent).toContain('Library');
+            expect(onConversionComplete).toHaveBeenCalledOnce();
         });
 
         it('does not replace what the stream says by an older answer', async () => {

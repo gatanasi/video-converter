@@ -62,7 +62,10 @@ export class ActiveConversionsComponent {
                     this.settleMissing(activeIds);
                 },
                 onStatus: status => this.showStatus(status),
-                onRemoval: conversionId => this.showForgotten(conversionId),
+                onRemoval: conversionId => {
+                    // The server also forgets conversions that this page has never shown
+                    if (this.activeConversions.has(conversionId)) this.showForgotten(conversionId);
+                },
                 onError: () => this.startPolling(),
             });
         } else {
@@ -197,12 +200,16 @@ export class ActiveConversionsComponent {
         if (this.ended.has(conversionId)) return;
         this.ended.add(conversionId);
         const conversion = this.activeConversions.get(conversionId);
-        if (!conversion) return;
-
-        const { element } = conversion;
-        element.dataset.state = 'forgotten';
-        setLiveText(element.querySelector<HTMLElement>('.multi-progress-percent')!, 'Ended');
-        this.showProblem(conversion, 'The result is not known any more. If the conversion worked, the video is in the Library.');
+        if (conversion) {
+            const { element } = conversion;
+            element.dataset.state = 'forgotten';
+            setLiveText(element.querySelector<HTMLElement>('.multi-progress-percent')!, 'Ended');
+            this.showProblem(conversion, 'The result is not known any more. If the conversion worked, the video is in the Library.');
+        } else {
+            // The user has just started it, and there was no answer yet that could add its row
+            showMessage(this.messageContainer,
+                'The result of a conversion that you started is not known. If it worked, the video is in the Library.', 'warning');
+        }
         this.onConversionComplete?.();
     }
 
