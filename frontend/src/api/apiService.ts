@@ -247,16 +247,21 @@ class ApiService {
     }
 
     /**
-     * Request to abort an active conversion.
+     * Abort a conversion. There is nothing to do if it has already ended (409), or if the server
+     * does not know it (404).
      * @param conversionId - ID of the conversion to abort.
-     * @returns Abort confirmation response.
      */
-    async abortConversion(conversionId: string): Promise<ConversionResponse> {
-        return this.apiRequest<ConversionResponse>(
-            `/api/conversion/abort/${encodeURIComponent(conversionId)}`,
-            { method: 'POST' }, // Using POST as it changes server state
-            'abortConversion'
-        );
+    async abortConversion(conversionId: string): Promise<void> {
+        try {
+            await this.apiRequest(
+                `/api/conversion/abort/${encodeURIComponent(conversionId)}`,
+                { method: 'POST' }, // Using POST as it changes server state
+                'abortConversion'
+            );
+        } catch (error: unknown) {
+            if (error instanceof ResponseError && (error.status === 409 || error.status === 404)) return;
+            throw error;
+        }
     }
 
     /**

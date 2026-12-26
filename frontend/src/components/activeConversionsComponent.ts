@@ -276,11 +276,12 @@ export class ActiveConversionsComponent {
             await apiService.abortConversion(conversionId);
         } catch (error: unknown) {
             console.error('Error aborting conversion:', error);
-            await this.refreshStatus(conversionId);
-            if (this.ended.has(conversionId)) return; // There was nothing to abort any more
-            showMessage(this.messageContainer, `Failed to abort conversion: ${getErrorMessage(error)}`, 'error');
-            button.disabled = false;
+            if (!this.ended.has(conversionId)) {
+                showMessage(this.messageContainer, `Failed to abort conversion: ${getErrorMessage(error)}`, 'error');
+            }
         }
+        button.disabled = false; // Aborting twice does no harm
+        void this.refreshStatus(conversionId); // The stream may be lost, and the browser does not know
     }
 
     destroy(): void {

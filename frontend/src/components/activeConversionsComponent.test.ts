@@ -369,7 +369,7 @@ describe('ActiveConversionsComponent (SSE mode)', () => {
         ['downloading', 'Downloading…'],
         ['finalizing', 'Finishing…'],
     ] as const)('says that a conversion is %s and lets the user abort it', async (state, label) => {
-        vi.mocked(apiService.abortConversion).mockResolvedValue({ success: true });
+        vi.mocked(apiService.abortConversion).mockResolvedValue();
         callbacks.onStatus(runningStatus({ state, progress: 0 }));
 
         expect(container.querySelector('.multi-progress-percent')?.textContent).toBe(label);
@@ -408,7 +408,7 @@ describe('ActiveConversionsComponent (SSE mode)', () => {
         it('shows no error when the event arrives before the answer', async () => {
             let answer!: () => void;
             vi.mocked(apiService.abortConversion)
-                .mockReturnValue(new Promise(resolve => { answer = () => resolve({ success: true }); }));
+                .mockReturnValue(new Promise(resolve => { answer = resolve; }));
             button.click();
             callbacks.onStatus(aborted);
             answer();
@@ -417,7 +417,8 @@ describe('ActiveConversionsComponent (SSE mode)', () => {
         });
 
         it('shows no error when the event arrives after the answer', async () => {
-            vi.mocked(apiService.abortConversion).mockResolvedValue({ success: true });
+            vi.mocked(apiService.abortConversion).mockResolvedValue();
+            vi.mocked(apiService.getConversionStatus).mockReset().mockReturnValue(new Promise(() => {}));
             button.click();
             await vi.advanceTimersByTimeAsync(0);
             callbacks.onStatus(aborted);
@@ -442,16 +443,66 @@ describe('ActiveConversionsComponent (SSE mode)', () => {
             expect(button.disabled).toBe(false);
         });
 
-        it.each(['before', 'after'])('shows no error if the conversion ended %s the server refused', async order => {
+        it('shows no error if the conversion ended before the request failed', async () => {
             vi.spyOn(console, 'error').mockImplementation(() => {});
-            const done = runningStatus({ state: 'done' });
-            vi.mocked(apiService.abortConversion).mockRejectedValue(new Error('Conversion already complete'));
-            vi.mocked(apiService.getConversionStatus).mockReset().mockResolvedValue(done);
+            vi.mocked(apiService.abortConversion).mockRejectedValue(new Error('Server busy'));
             button.click();
-            if (order === 'before') callbacks.onStatus(done);
+            callbacks.onStatus(runningStatus({ state: 'done' }));
             await vi.advanceTimersByTimeAsync(0);
             expect(item.dataset.state).toBe('done');
             expect(messageContainer.textContent).toBe('');
+        });
+
+        // The stream may be lost without the browser knowing, so the page has to ask
+        describe('shows how the conversion ended', () => {
+            const server = vi.mocked(apiService);
+            const done = runningStatus({ state: 'done' });
+
+            beforeEach(() => {
+                vi.spyOn(console, 'error').mockImplementation(() => {});
+                server.abortConversion.mockResolvedValue();
+                server.getConversionStatus.mockReset();
+            });
+
+            async function abort() {
+                button.click();
+                await vi.advanceTimersByTimeAsync(0);
+            }
+
+            function expectDone() {
+                expect(item.dataset.state).toBe('done');
+                expect(messageContainer.textContent).toBe('');
+            }
+
+            it('without another request', async () => {
+                server.getConversionStatus.mockResolvedValue(done);
+                await abort();
+                expectDone();
+            });
+
+            it.each([
+                ['the conversion is not active any more', () => callbacks.onConnected([])],
+                ['the page has just started it', () => component.track('conv-1')],
+            ])('while a status request is running because %s', async (_, ask) => {
+                const old = answerLater();
+                server.getConversionStatus.mockReturnValueOnce(old.promise).mockResolvedValue(done);
+                ask();
+                await abort();
+                expect(button.disabled).toBe(false);
+                old.resolve(runningStatus());
+                await vi.advanceTimersByTimeAsync(0);
+                expectDone();
+            });
+
+            it('while a status request waits to be repeated', async () => {
+                server.getConversionStatus.mockRejectedValueOnce(new Error('Bad Gateway')).mockResolvedValue(done);
+                callbacks.onConnected([]);
+                await vi.advanceTimersByTimeAsync(0);
+                await abort();
+                expect(button.disabled).toBe(false);
+                await vi.advanceTimersByTimeAsync(2000);
+                expectDone();
+            });
         });
     });
 
