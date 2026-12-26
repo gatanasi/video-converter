@@ -49,6 +49,9 @@ func TestReverseMemory(t *testing.T) {
 		{"with audio", mediaInfo{DurationSeconds: 10, Streams: []mediaStream{fullHD, stereo}}, true, 890 + 2*3.7},
 		{"hours of audio with a still picture", mediaInfo{DurationSeconds: 7200, Streams: []mediaStream{
 			videoStream(640, 360, "yuv420p", 1), audioStream("fltp", 48000, 2, 337500)}}, true, 2 * 2637},
+		{"64-bit samples", mediaInfo{DurationSeconds: 7200, Streams: []mediaStream{
+			videoStream(640, 360, "yuv420p", 1), audioStream("dblp", 48000, 2, 337500)}}, true, 2 * 5273},
+		{"empty audio", mediaInfo{DurationSeconds: 10, Streams: []mediaStream{fullHD, audioStream("fltp", 0, 2, 0)}}, true, 890},
 	}
 
 	for _, tt := range tests {
