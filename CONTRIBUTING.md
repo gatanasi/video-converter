@@ -49,7 +49,7 @@ vim .env
 Example `.env` for development:
 ```dotenv
 GOOGLE_DRIVE_API_KEY=your_dev_api_key_here
-ALLOWED_ORIGINS=http://localhost:8080,http://127.0.0.1:8080
+ALLOWED_ORIGINS=http://localhost:3000,http://127.0.0.1:3000
 PORT=3000
 WORKER_COUNT=2
 MAX_FILE_SIZE_MB=500
@@ -70,7 +70,7 @@ go run ./cmd/server/main.go
 
 # Option 2: Set variables manually (for testing)
 export GOOGLE_DRIVE_API_KEY="YOUR_DEV_API_KEY"
-export ALLOWED_ORIGINS="http://localhost:8080"
+export ALLOWED_ORIGINS="http://localhost:3000"
 export PORT="3000"
 go run ./cmd/server/main.go
 ```
@@ -93,12 +93,9 @@ Open a new terminal:
 ```bash
 # Build the production bundle from the workspace root
 pnpm --filter ./frontend run build
-
-# Serve the built files (any static server works)
-pnpm --filter ./frontend exec npx serve dist -l 8080
 ```
 
-Open your browser to `http://localhost:8080`.
+Open your browser to `http://localhost:3000`. The backend serves the built files through the link `backend/static`. The page only talks to the server that it came from, so a separate static server does not work.
 
 ### 6. Frontend Development Mode
 

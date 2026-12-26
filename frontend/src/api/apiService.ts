@@ -1,17 +1,47 @@
 import { ConversionOptions, DriveConversionRequest, ConversionResponse, ConversionStatus, ServerConfig, FileInfo, Video } from '../types';
-import configManager from '../config/configManager.js';
 
 type ActiveConversionStreamCallbacks = {
+    /** The stream works from now on. It sends the status of each active conversion next. */
+    onConnected: (activeIds: string[]) => void;
     onStatus: (status: ConversionStatus) => void;
     onRemoval: (conversionId: string) => void;
     onError?: (error: Event | Error) => void;
 };
 
 /**
+ * How long an upload may stand still before the page gives up, in ms. There is no limit for the
+ * whole upload. The server stops waiting after 5 minutes, but a lost connection may hide that.
+ */
+const UPLOAD_STALL_LIMIT = 6 * 60 * 1000;
+
+/**
+ * How long the page waits for the state of conversions, in ms. It asks again after a failure, but
+ * a request on a lost connection may not fail by itself for minutes.
+ */
+const STATUS_TIMEOUT = 10 * 1000;
+
+/** An answer that says that the request failed. */
+class ResponseError extends Error {
+    constructor(message: string, readonly status: number) {
+        super(message);
+    }
+}
+
+/** Describe a failed request with the server's own message, if the response has one. */
+function responseError(status: number, statusText: string, body: string): ResponseError {
+    let message: string | undefined;
+    try {
+        message = JSON.parse(body)?.error;
+    } catch {
+        // Not from our server, for example the error page of a proxy
+    }
+    return new ResponseError(message || statusText || `HTTP error ${status}`, status);
+}
+
+/**
  * API Service - Handles all communication with the backend API.
  */
 class ApiService {
-    private baseUrl: string;
     private readonly supportsEventSource: boolean;
     private readonly activeConversionStreamEndpoint = '/api/conversions/stream';
     private readonly activeConversionReconnectDelay = 15000;
@@ -20,7 +50,6 @@ class ApiService {
     private activeConversionReconnectTimer: number | null;
 
     constructor() {
-        this.baseUrl = configManager.apiBaseUrl || '';
         this.supportsEventSource = typeof window !== 'undefined' && 'EventSource' in window;
         this.activeConversionEventSource = null;
         this.activeConversionReconnectTimer = null;
@@ -37,19 +66,10 @@ class ApiService {
      */
     private async apiRequest<T = any>(endpoint: string, options: RequestInit = {}, errorContext: string = 'API call'): Promise<T> {
         try {
-            const response = await fetch(`${this.baseUrl}${endpoint}`, options);
+            const response = await fetch(endpoint, options);
 
             if (!response.ok) {
-                let errorData: { error?: string } = {};
-                try {
-                    // Try to parse JSON error response from backend
-                    errorData = await response.json();
-                } catch (e) {
-                    // If response is not JSON or parsing fails, use status text
-                    errorData = { error: response.statusText || `HTTP error ${response.status}` };
-                }
-                // Use the error message from backend if available, otherwise construct one
-                throw new Error(errorData.error || `HTTP error ${response.status}`);
+                throw responseError(response.status, response.statusText, await response.text());
             }
 
             // Handle cases where response might be empty (e.g., 204 No Content)
@@ -127,15 +147,20 @@ class ApiService {
             formData.append('reverseVideo', String(options.reverseVideo));
             formData.append('removeSound', String(options.removeSound));
             
-            // Set up upload progress event
-            if (onProgress) {
-                xhr.upload.addEventListener('progress', (event) => {
-                    if (event.lengthComputable) {
-                        const percent = Math.round((event.loaded / event.total) * 100);
-                        onProgress(percent);
-                    }
-                });
-            }
+            let stallTimer: number;
+            const restartStallTimer = () => {
+                window.clearTimeout(stallTimer);
+                stallTimer = window.setTimeout(() => xhr.abort(), UPLOAD_STALL_LIMIT);
+            };
+            restartStallTimer();
+            xhr.addEventListener('loadend', () => window.clearTimeout(stallTimer));
+
+            xhr.upload.addEventListener('progress', (event) => {
+                restartStallTimer();
+                if (event.lengthComputable) {
+                    onProgress?.(Math.round((event.loaded / event.total) * 100));
+                }
+            });
             
             // Handle response
             xhr.addEventListener('load', () => {
@@ -147,43 +172,23 @@ class ApiService {
                         reject(new Error(`Failed to parse server response: ${xhr.responseText}`));
                     }
                 } else {
-                    let errorMessage = `Upload failed with HTTP status ${xhr.status}`;
-                    try {
-                        const errorResponse = JSON.parse(xhr.responseText);
-                        if (errorResponse && errorResponse.error) {
-                            errorMessage = `Upload failed: ${errorResponse.error} (Status: ${xhr.status})`;
-                        } else if (xhr.statusText) {
-                            errorMessage = `Upload failed: ${xhr.statusText} (Status: ${xhr.status})`;
-                        }
-                    } catch (e) {
-                        // If response is not JSON or parsing fails, use status text or default
-                        if (xhr.statusText) {
-                            errorMessage = `Upload failed: ${xhr.statusText} (Status: ${xhr.status})`;
-                        }
-                        // Keep the default message if statusText is also unavailable
-                    }
-                    reject(new Error(errorMessage));
+                    reject(responseError(xhr.status, xhr.statusText, xhr.responseText));
                 }
             });
             
-            // Handle network errors
+            // The server may also have refused the video before it was sent. Some browsers do not
+            // show the answer then.
             xhr.addEventListener('error', () => {
-                reject(new Error('Network error occurred during upload'));
+                reject(new Error('The connection was lost. The server may be busy or unreachable. Try again later.'));
             });
             
-            // Handle timeout
-            xhr.addEventListener('timeout', () => {
-                reject(new Error('Upload request timed out'));
-            });
-            
-            // Handle abort
+            // Only the stall timer aborts an upload
             xhr.addEventListener('abort', () => {
-                reject(new Error('Upload was aborted by the client'));
+                reject(new Error('The upload stalled. Check your connection and try again.'));
             });
             
             // Open and send the request
-            xhr.open('POST', `${this.baseUrl}/api/convert/upload`);
-            xhr.timeout = 900000; // 15 minutes timeout
+            xhr.open('POST', '/api/convert/upload');
             xhr.send(formData);
         });
     }
@@ -191,14 +196,20 @@ class ApiService {
     /**
      * Get the status of a specific conversion.
      * @param conversionId - ID of the conversion.
-     * @returns Conversion status object.
+     * @returns Conversion status object, or null if the server does not know the conversion. It
+     * forgets a conversion an hour after its end, and all of them when it restarts.
      */
-    async getConversionStatus(conversionId: string): Promise<ConversionStatus> {
-        return this.apiRequest<ConversionStatus>(
-            `/api/conversion/status/${encodeURIComponent(conversionId)}`,
-            {},
-            'getConversionStatus'
-        );
+    async getConversionStatus(conversionId: string): Promise<ConversionStatus | null> {
+        try {
+            return await this.apiRequest<ConversionStatus>(
+                `/api/conversion/status/${encodeURIComponent(conversionId)}`,
+                { signal: AbortSignal.timeout(STATUS_TIMEOUT) },
+                'getConversionStatus'
+            );
+        } catch (error: unknown) {
+            if (error instanceof ResponseError && error.status === 404) return null;
+            throw error;
+        }
     }
 
     /**
@@ -236,16 +247,21 @@ class ApiService {
     }
 
     /**
-     * Request to abort an active conversion.
+     * Abort a conversion. There is nothing to do if it has already ended (409), or if the server
+     * does not know it (404).
      * @param conversionId - ID of the conversion to abort.
-     * @returns Abort confirmation response.
      */
-    async abortConversion(conversionId: string): Promise<ConversionResponse> {
-        return this.apiRequest<ConversionResponse>(
-            `/api/conversion/abort/${encodeURIComponent(conversionId)}`,
-            { method: 'POST' }, // Using POST as it changes server state
-            'abortConversion'
-        );
+    async abortConversion(conversionId: string): Promise<void> {
+        try {
+            await this.apiRequest(
+                `/api/conversion/abort/${encodeURIComponent(conversionId)}`,
+                { method: 'POST' }, // Using POST as it changes server state
+                'abortConversion'
+            );
+        } catch (error: unknown) {
+            if (error instanceof ResponseError && (error.status === 409 || error.status === 404)) return;
+            throw error;
+        }
     }
 
     /**
@@ -254,7 +270,11 @@ class ApiService {
      */
     async listActiveConversions(): Promise<ConversionStatus[]> {
         // Assuming the backend returns the same structure as ConversionStatus for active ones
-        return this.apiRequest<ConversionStatus[]>('/api/conversions/active', {}, 'listActiveConversions');
+        return this.apiRequest<ConversionStatus[]>(
+            '/api/conversions/active',
+            { signal: AbortSignal.timeout(STATUS_TIMEOUT) },
+            'listActiveConversions'
+        );
     }
 
     /**
@@ -295,28 +315,48 @@ class ApiService {
             this.activeConversionReconnectTimer = null;
         }
 
-        const streamUrl = `${this.baseUrl}${this.activeConversionStreamEndpoint}`;
-
         try {
-            const eventSource = new EventSource(streamUrl);
+            const eventSource = new EventSource(this.activeConversionStreamEndpoint);
             this.activeConversionEventSource = eventSource;
 
-            eventSource.addEventListener('status', this.handleActiveConversionStatusEvent as EventListener);
-            eventSource.addEventListener('removed', this.handleActiveConversionRemovalEvent as EventListener);
+            this.listen(eventSource, 'connection_established', ({ activeIds }: { activeIds: string[] }) => {
+                this.activeConversionCallbacks.forEach(callbacks => callbacks.onConnected(activeIds));
+            });
+            this.listen(eventSource, 'status', ({ status }: { status: ConversionStatus }) => {
+                this.activeConversionCallbacks.forEach(callbacks => callbacks.onStatus(status));
+            });
+            this.listen(eventSource, 'removed', ({ conversionId }: { conversionId: string }) => {
+                this.activeConversionCallbacks.forEach(callbacks => callbacks.onRemoval(conversionId));
+            });
             eventSource.onopen = () => {
                 if (this.activeConversionReconnectTimer !== null) {
                     window.clearTimeout(this.activeConversionReconnectTimer);
                     this.activeConversionReconnectTimer = null;
                 }
             };
-            eventSource.onerror = (event: Event) => {
-                this.notifyActiveConversionError(event);
-                this.restartActiveConversionStream();
-            };
+            eventSource.onerror = (event: Event) => this.failActiveConversionStream(event);
         } catch (error: unknown) {
-            this.notifyActiveConversionError(error instanceof Error ? error : new Error(String(error)));
-            this.restartActiveConversionStream();
+            this.failActiveConversionStream(error instanceof Error ? error : new Error(String(error)));
         }
+    }
+
+    private listen<T>(source: EventSource, type: string, handle: (data: T) => void): void {
+        source.addEventListener(type, (event: MessageEvent) => {
+            let data: T;
+            try {
+                data = JSON.parse(event.data);
+            } catch (error: unknown) {
+                // The page may have missed something. A new connection starts with the current state.
+                this.failActiveConversionStream(error as Error);
+                return;
+            }
+            handle(data);
+        });
+    }
+
+    private failActiveConversionStream(error: Event | Error): void {
+        this.activeConversionCallbacks.forEach(callbacks => callbacks.onError?.(error));
+        this.restartActiveConversionStream();
     }
 
     private restartActiveConversionStream(): void {
@@ -338,8 +378,6 @@ class ApiService {
 
     private teardownActiveConversionStream(): void {
         if (this.activeConversionEventSource) {
-            this.activeConversionEventSource.removeEventListener('status', this.handleActiveConversionStatusEvent as EventListener);
-            this.activeConversionEventSource.removeEventListener('removed', this.handleActiveConversionRemovalEvent as EventListener);
             this.activeConversionEventSource.onerror = null;
             this.activeConversionEventSource.onopen = null;
             this.activeConversionEventSource.close();
@@ -350,69 +388,6 @@ class ApiService {
             window.clearTimeout(this.activeConversionReconnectTimer);
             this.activeConversionReconnectTimer = null;
         }
-    }
-
-    private handleActiveConversionStatusEvent = (event: MessageEvent): void => {
-        try {
-            const payload = JSON.parse(event.data) as {
-                conversionId?: string;
-                status?: ConversionStatus;
-            };
-
-            if (!payload || !payload.status) {
-                return;
-            }
-
-            const conversionId = payload.status.id || payload.conversionId;
-            if (!conversionId) {
-                return;
-            }
-
-            const normalizedStatus: ConversionStatus = {
-                ...payload.status,
-                id: conversionId,
-            };
-
-            this.notifyActiveConversionStatus(normalizedStatus);
-        } catch (error: unknown) {
-            this.notifyActiveConversionError(error instanceof Error ? error : new Error(String(error)));
-        }
-    };
-
-    private handleActiveConversionRemovalEvent = (event: MessageEvent): void => {
-        try {
-            const payload = JSON.parse(event.data) as {
-                conversionId?: string;
-                status?: ConversionStatus;
-            };
-
-            const conversionId = payload?.conversionId || payload?.status?.id;
-            if (!conversionId) {
-                return;
-            }
-
-            this.notifyActiveConversionRemoval(conversionId);
-        } catch (error: unknown) {
-            this.notifyActiveConversionError(error instanceof Error ? error : new Error(String(error)));
-        }
-    };
-
-    private notifyActiveConversionStatus(status: ConversionStatus): void {
-        this.activeConversionCallbacks.forEach(callbacks => {
-            callbacks.onStatus(status);
-        });
-    }
-
-    private notifyActiveConversionRemoval(conversionId: string): void {
-        this.activeConversionCallbacks.forEach(callbacks => {
-            callbacks.onRemoval(conversionId);
-        });
-    }
-
-    private notifyActiveConversionError(error: Event | Error): void {
-        this.activeConversionCallbacks.forEach(callbacks => {
-            callbacks.onError?.(error);
-        });
     }
 }
 

@@ -24,10 +24,12 @@ func TestConfigHandler(t *testing.T) {
 
 		var payload struct {
 			DefaultDriveFolderId string `json:"defaultDriveFolderId"`
+			MaxUploadSizeBytes   int64  `json:"maxUploadSizeBytes"`
 		}
 		decodeErr := json.NewDecoder(res.Body).Decode(&payload)
 		assert.NoError(t, decodeErr)
 		assert.Equal(t, "test-folder-id", payload.DefaultDriveFolderId)
+		assert.Equal(t, env.handler.Config.MaxFileSize, payload.MaxUploadSizeBytes)
 	})
 
 	t.Run("method not allowed", func(t *testing.T) {

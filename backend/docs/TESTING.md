@@ -21,7 +21,7 @@ This document describes the comprehensive test suite for the video converter bac
 
 ### 1. Config Endpoint (`/api/config`)
 
-- `TestConfigHandler/success` — GET returns config with default folder ID
+- `TestConfigHandler/success` — GET returns the default folder ID and the largest accepted upload in bytes
 - `TestConfigHandler/method not allowed` — POST returns 405
 
 ### 2. Status Endpoint (`/api/conversion/status/{id}`)
@@ -41,7 +41,7 @@ This document describes the comprehensive test suite for the video converter bac
 
 - Returns every conversion that has not ended (queued, downloading, running or finalizing), oldest first
 - Non-GET requests receive 405 responses
-- The event stream (`/api/conversions/stream`) starts with the same conversions. A client that reads too slowly gets merged progress but always sees how a conversion ended
+- The event stream (`/api/conversions/stream`) starts with a list of the same conversions (`activeIds` in the event `connection_established`) and the status of each. A client that reconnects knows from the list which of its conversions ended in the meantime. A client that reads too slowly gets merged progress but always sees how a conversion ended
 
 ### 5. Upload Convert (`/api/convert/upload`)
 
@@ -79,7 +79,7 @@ Tests point `Handler.Drive.BaseURL` at an `httptest` server (see `useFakeDrive`)
 ### 10. Error Messages
 
 - Clients get a short message without paths of the server or addresses. The cause is in the log (`error_messages_test.go`)
-- A failed conversion shows the first and the last error of `ffmpeg`, except errors that name a file. If `ffmpeg` was killed, it says that instead
+- A failed conversion shows the first and the last error of `ffmpeg`, except errors that name a file and damage that a video decoder survived. If `ffmpeg` was killed, it says that instead
 
 ## Test Patterns and Best Practices
 

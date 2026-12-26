@@ -10,7 +10,7 @@ import { ConversionFormComponent } from './components/conversionFormComponent.js
 import { FileListComponent } from './components/fileListComponent.js';
 import { VideoListComponent } from './components/videoListComponent.js';
 import { UploadSourceComponent } from './components/uploadSourceComponent.js';
-import { showMessage, clearMessages, setLiveText } from './utils/utils.js';
+import { showMessage, clearMessages, getErrorMessage, setLiveText } from './utils/utils.js';
 import { ThemeController } from './theme.js';
 import { Video, ConversionOptions } from './types';
 
@@ -273,8 +273,7 @@ export class App {
         } catch (error: unknown) {
             if (request !== this.driveRequest) return;
             console.error('Error loading videos:', error);
-            const errorMessage = error instanceof Error ? error.message : 'Unknown error';
-            showMessage(this.sourceMessages, `Failed to load videos: ${errorMessage}`, 'error');
+            showMessage(this.sourceMessages, `Failed to load videos: ${getErrorMessage(error)}`, 'error');
         } finally {
             if (request === this.driveRequest) this.finishDriveLoad();
         }
@@ -304,11 +303,11 @@ export class App {
             };
             try {
                 const response = await apiService.convertFromDrive(conversionData);
+                if (response.conversionId) this.activeConversionsComponent.track(response.conversionId);
                 return response.success ? null : { video, reason: response.error || 'Unknown error' };
             } catch (error: unknown) {
-                const message = error instanceof Error ? error.message : 'Unknown error';
                 console.error(`Drive conversion start error for ${video.name}:`, error);
-                return { video, reason: message };
+                return { video, reason: getErrorMessage(error) };
             }
         }));
 
@@ -323,9 +322,6 @@ export class App {
             showMessage(this.messageArea, `${summary} Track progress below.`, 'success');
         }
 
-        // Trigger active conversions refresh
-        this.activeConversionsComponent.loadActiveConversions();
-
         this.videoListComponent.setSelection(failures.map(failure => failure.video));
     }
 
@@ -338,8 +334,11 @@ export class App {
             return;
         }
 
-        const options: ConversionOptions = this.conversionFormComponent.getConversionOptions();
         const file = this.uploadSource.file;
+        // The limit may have arrived after the file was chosen
+        if (this.uploadSource.refuseTooLarge(file)) return;
+
+        const options: ConversionOptions = this.conversionFormComponent.getConversionOptions();
         const failureSummary = `Upload of ${file.name} failed.`;
 
         // Show and reset progress bar
@@ -364,8 +363,7 @@ export class App {
                     `Converting ${file.name}. Track progress below.`,
                     'success'
                 );
-                // Trigger active conversions refresh
-                this.activeConversionsComponent.loadActiveConversions();
+                if (response.conversionId) this.activeConversionsComponent.track(response.conversionId);
                 // Clear file input after successful start
                 this.uploadSource.clear();
             } else {
@@ -375,9 +373,8 @@ export class App {
                 );
             }
         } catch (error: unknown) {
-            const errorMessage = error instanceof Error ? error.message : 'Unknown error';
             this.showSubmissionFailure(
-                `Error starting upload/conversion for ${file.name}: ${errorMessage}`,
+                `Error starting upload/conversion for ${file.name}: ${getErrorMessage(error)}`,
                 failureSummary
             );
             console.error(`Upload/conversion start error for ${file.name}:`, error);
@@ -403,7 +400,7 @@ export class App {
         const request = this.driveRequest;
         const isStale = () => request !== this.driveRequest || this.folderIdInput.value !== '';
         try {
-            const { defaultDriveFolderId } = await apiService.getServerConfig();
+            const { defaultDriveFolderId } = await configManager.loadServerConfig();
             if (isStale()) return;
             this.folderIdInput.value = defaultDriveFolderId;
             if (reason === 'reset') {
@@ -417,8 +414,7 @@ export class App {
             if (reason === 'reset') {
                 showMessage(this.sourceMessages, 'Folder ID input cleared, but failed to load server default.', 'warning');
             } else {
-                const message = error instanceof Error ? error.message : 'Failed to load server configuration.';
-                showMessage(this.messageArea, message, 'error');
+                showMessage(this.messageArea, getErrorMessage(error), 'error');
             }
         }
     }
@@ -462,5 +458,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const app = new App();
     window.addEventListener('beforeunload', () => {
         app.destroy();
+        // The Back button may show this page again as it was left, and nothing works any more then
+        window.addEventListener('pageshow', () => window.location.reload());
     });
 });

@@ -1,20 +1,34 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from './app';
 import apiService from './api/apiService';
+import { ActiveConversionsComponent } from './components/activeConversionsComponent';
 import { loadPage, stubPreview } from './test/loadPage';
 
 vi.mock('./api/apiService.js', () => ({
     default: {
-        getServerConfig: vi.fn().mockResolvedValue({ defaultDriveFolderId: '' }),
+        getServerConfig: vi.fn().mockResolvedValue({ defaultDriveFolderId: '', maxUploadSizeBytes: 1000 }),
         isActiveConversionStreamSupported: () => true,
         connectActiveConversionsStream: () => vi.fn(),
-        listActiveConversions: vi.fn().mockResolvedValue([]),
         listFiles: vi.fn().mockResolvedValue([]),
         listVideos: vi.fn(),
         convertFromDrive: vi.fn().mockResolvedValue({ success: true }),
         uploadAndConvert: vi.fn(),
     },
 }));
+
+it('loads the page again if the Back button shows it after it was left', () => {
+    loadPage();
+    const reload = vi.fn();
+    vi.stubGlobal('location', { hash: '', reload });
+    document.dispatchEvent(new Event('DOMContentLoaded'));
+    window.dispatchEvent(new Event('pageshow'));
+    expect(reload).not.toHaveBeenCalled();
+
+    window.dispatchEvent(new Event('beforeunload'));
+    window.dispatchEvent(new Event('pageshow'));
+    expect(reload).toHaveBeenCalledOnce();
+    vi.unstubAllGlobals();
+});
 
 describe('Video conversion page', () => {
     let app: App;
@@ -66,6 +80,16 @@ describe('Video conversion page', () => {
         submitWithFocus();
         await vi.waitFor(() => expect(switchSource.disabled).toBe(false));
         expect(document.activeElement).toBe(document.querySelector('#file-upload'));
+    });
+
+    it('shows the conversion of an uploaded video', async () => {
+        const track = vi.spyOn(ActiveConversionsComponent.prototype, 'track').mockImplementation(() => {});
+        vi.mocked(apiService.uploadAndConvert).mockResolvedValueOnce({ success: true, conversionId: 'job' });
+        chooseFile();
+        convert.click();
+        await vi.waitFor(() => expect(switchSource.disabled).toBe(false));
+        expect(track.mock.calls).toEqual([['job']]);
+        track.mockRestore();
     });
 
     it.each(['files', 'theme'])('leaves focus alone if the user moved to %s during upload', async destination => {
@@ -158,6 +182,18 @@ describe('Video conversion page', () => {
         expect(window.scrollTo).not.toHaveBeenCalled();
         chooseFile();
         expect(messages.textContent).toBe('');
+    });
+
+    it('does not upload a video that was chosen before the page knew that it is too large', async () => {
+        chooseFile();
+        const server = vi.mocked(apiService.getServerConfig);
+        server.mockResolvedValueOnce({ defaultDriveFolderId: '', maxUploadSizeBytes: file.size - 1 });
+        await app.loadDefaultFolder('startup');
+        convert.click();
+        await vi.waitFor(() => expect(switchSource.disabled).toBe(false));
+        expect(apiService.uploadAndConvert).not.toHaveBeenCalled();
+        expect(feedback.querySelector('[role=alert]')?.textContent).toContain('too large');
+        expect(document.querySelector('#upload-file-name')?.textContent).toBe(file.name);
     });
 
     it('clears rejected-file feedback during upload and shows network failures inline until replacement', async () => {
@@ -285,13 +321,15 @@ describe('Video conversion page', () => {
         document.querySelector<HTMLButtonElement>('#select-all-btn')!.click();
         const start = vi.mocked(apiService.convertFromDrive)
             .mockResolvedValueOnce({ success: false, error: 'Access denied' })
-            .mockResolvedValueOnce({ success: true })
+            .mockResolvedValueOnce({ success: true, conversionId: 'job-of-second' })
             .mockRejectedValueOnce(new Error('Quota exceeded'));
+        const track = vi.spyOn(ActiveConversionsComponent.prototype, 'track').mockImplementation(() => {});
         convert.click();
         app.activateTab('files');
         expect(document.querySelector('#files-panel [role=status]')?.textContent).toContain('Starting Drive');
         await vi.waitFor(() => expect(switchSource.disabled).toBe(false));
         expect(document.querySelector('#files-panel [role=alert]')?.textContent).toContain('2 failed');
+        expect(track.mock.calls).toEqual([['job-of-second']]);
         app.activateTab('convert');
         expect(feedback.querySelector('.warning')?.textContent).toContain('one.mp4: Access denied');
         expect(messages.textContent).toBe('');
@@ -467,14 +505,14 @@ describe('Video conversion page', () => {
     it('restores the server default when the reset is still current', async () => {
         switchSource.click();
         folder.value = 'old-folder';
-        vi.mocked(apiService.getServerConfig).mockResolvedValueOnce({ defaultDriveFolderId: 'server' });
+        vi.mocked(apiService.getServerConfig).mockResolvedValueOnce({ defaultDriveFolderId: 'server', maxUploadSizeBytes: 1000 });
         await app.handleResetFolderId();
         expect(folder.value).toBe('server');
     });
 
     it.each(['initial load', 'reset'])('preserves a typed folder during %s', async action => {
         switchSource.click();
-        vi.mocked(apiService.getServerConfig).mockResolvedValueOnce({ defaultDriveFolderId: 'server' });
+        vi.mocked(apiService.getServerConfig).mockResolvedValueOnce({ defaultDriveFolderId: 'server', maxUploadSizeBytes: 1000 });
         const pending = action === 'reset' ? app.handleResetFolderId() : app.loadDefaultFolder('startup');
         folder.value = 'my-new-folder';
         await pending;
@@ -484,7 +522,7 @@ describe('Video conversion page', () => {
     it.each(['success', 'failure'])('ignores reset %s after leaving Drive', async outcome => {
         switchSource.click();
         const config = vi.mocked(apiService.getServerConfig);
-        if (outcome === 'success') config.mockResolvedValueOnce({ defaultDriveFolderId: 'server' });
+        if (outcome === 'success') config.mockResolvedValueOnce({ defaultDriveFolderId: 'server', maxUploadSizeBytes: 1000 });
         else config.mockRejectedValueOnce(new Error('stale reset'));
         const pending = app.handleResetFolderId();
         switchSource.click();

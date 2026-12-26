@@ -1,4 +1,4 @@
-import { formatBytes, showMessage, escapeHtml, copyTextToClipboard } from '../utils/utils.js';
+import { formatBytes, formatDate, getErrorMessage, showMessage, escapeHtml, copyTextToClipboard } from '../utils/utils.js';
 import apiService from '../api/apiService.js';
 import { FileInfo, Container } from '../types.js';
 
@@ -43,13 +43,12 @@ export class FileListComponent {
             this.displayFiles();
         } catch (error: unknown) {
             console.error('Error loading files:', error);
-            const errorMessage = error instanceof Error ? error.message : 'Unknown error';
             // Show error in the file list container itself if it's empty
             if (this.fileList.length === 0) {
-                this.container.innerHTML = `<div class="empty-message">Failed to load files: ${escapeHtml(errorMessage)}</div>`;
+                this.container.innerHTML = `<div class="empty-message">Failed to load files: ${escapeHtml(getErrorMessage(error))}</div>`;
             } else {
                 // Show error in the main message area if list already has content
-                showMessage(this.messageContainer, `Failed to load files: ${errorMessage}`, 'error');
+                showMessage(this.messageContainer, `Failed to load files: ${getErrorMessage(error)}`, 'error');
             }
         }
     }
@@ -96,13 +95,6 @@ export class FileListComponent {
     createFileRow(file: FileInfo): HTMLTableRowElement {
         const row = document.createElement('tr');
 
-        let formattedDate = 'N/A';
-        if (file.modTime) {
-            try {
-                const date = new Date(file.modTime);
-                formattedDate = `${date.toLocaleDateString()} ${date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
-            } catch (e) { console.error("Error formatting date:", e); }
-        }
         const sizeFormatted = file.size ? formatBytes(file.size) : 'N/A';
 
         const safeFileName = escapeHtml(file.name);
@@ -110,7 +102,7 @@ export class FileListComponent {
         row.innerHTML = `
             <td class="file-name" title="${safeFileName}">${safeFileName}</td>
             <td class="file-size cell-muted">${sizeFormatted}</td>
-            <td class="file-date cell-muted">${formattedDate}</td>
+            <td class="file-date cell-muted">${formatDate(file.modTime)}</td>
             <td class="file-actions">
                 <div class="file-actions-wrapper">
                     <a href="${safeUrl}" class="btn-icon" download="${safeFileName}"
@@ -163,8 +155,7 @@ export class FileListComponent {
             }, 300);
         } catch (error: unknown) {
             console.error('Error deleting file:', error);
-            const errorMessage = error instanceof Error ? error.message : 'Unknown error';
-            showMessage(this.messageContainer, `Failed to delete file "${fileName}": ${errorMessage}`, 'error');
+            showMessage(this.messageContainer, `Failed to delete file "${fileName}": ${getErrorMessage(error)}`, 'error');
             rowElement.style.opacity = '1'; // Restore appearance on error
             if (deleteButton) deleteButton.disabled = false;
         }

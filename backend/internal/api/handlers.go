@@ -521,19 +521,36 @@ func (h *Handler) ActiveConversionsStreamHandler(w http.ResponseWriter, r *http.
 	w.Header().Set("Connection", "keep-alive")
 	w.Header().Set("X-Accel-Buffering", "no")
 
-	// Send a connection confirmation event immediately
-	if err := writeSSEEvent(w, flusher, "connection_established", map[string]string{"message": "SSE connection established"}); err != nil {
+	subscription := h.Store.Subscribe()
+	defer subscription.Close()
+
+	// The first events are about the active conversions. A client that was connected before has to
+	// know which ones these are: if it shows any other conversion, that one ended in the meantime,
+	// and no event will say so.
+	events := subscription.Take()
+	activeIDs := make([]string, len(events))
+	for i, event := range events {
+		activeIDs[i] = event.Status.ID
+	}
+	if err := writeSSEEvent(w, flusher, "connection_established", map[string][]string{"activeIds": activeIDs}); err != nil {
 		log.Printf("WARN: Could not send SSE connection confirmation: %v", err)
 		return
 	}
 
-	subscription := h.Store.Subscribe() // Starts with the active conversions
-	defer subscription.Close()
-
 	heartbeat := time.NewTicker(constants.SSEHeartbeatInterval)
 	defer heartbeat.Stop()
 
-	for open := true; open; {
+	for open := true; ; events = subscription.Take() {
+		for _, event := range events {
+			if err := writeStreamEvent(w, flusher, event); err != nil {
+				log.Printf("WARN: SSE send error for conversion %s: %v", event.Status.ID, err)
+				return
+			}
+		}
+		if !open {
+			return
+		}
+
 		select {
 		case <-subscription.Ready():
 		case <-heartbeat.C:
@@ -544,13 +561,6 @@ func (h *Handler) ActiveConversionsStreamHandler(w http.ResponseWriter, r *http.
 		case <-r.Context().Done():
 			// If the server is shutting down, the client still has to learn how its jobs ended.
 			open = false
-		}
-
-		for _, event := range subscription.Take() {
-			if err := writeStreamEvent(w, flusher, event); err != nil {
-				log.Printf("WARN: SSE send error for conversion %s: %v", event.Status.ID, err)
-				return
-			}
 		}
 	}
 }
@@ -625,8 +635,10 @@ func (h *Handler) ConfigHandler(w http.ResponseWriter, r *http.Request) {
 
 	response := struct {
 		DefaultDriveFolderId string `json:"defaultDriveFolderId"`
+		MaxUploadSizeBytes   int64  `json:"maxUploadSizeBytes"`
 	}{
 		DefaultDriveFolderId: h.Config.DefaultDriveFolderId,
+		MaxUploadSizeBytes:   h.Config.MaxFileSize,
 	}
 
 	h.sendJSONResponse(w, response, http.StatusOK)

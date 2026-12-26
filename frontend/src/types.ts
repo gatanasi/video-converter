@@ -1,11 +1,10 @@
 /**
  * Defines shared TypeScript types and interfaces for the frontend application.
  */
-export type ConversionQuality = 'default' | 'high' | 'fast';
-
 export interface ConversionOptions {
+    // The choices are in index.html. The server checks them.
     targetFormat: string;
-    quality: ConversionQuality;
+    quality: string;
     reverseVideo: boolean;
     removeSound: boolean;
 }
@@ -22,13 +21,17 @@ export interface ConversionResponse {
     conversionId?: string;
 }
 
+/** The last three are final. See State in backend/internal/conversion/job.go. */
+export type ConversionState =
+    'queued' | 'downloading' | 'running' | 'finalizing' | 'done' | 'failed' | 'aborted';
+
 export interface ConversionStatus {
     id: string;
+    state: ConversionState;
     progress: number;
-    complete: boolean;
     error?: string;
     format: string;
-    quality?: ConversionQuality;
+    quality?: string;
     downloadUrl?: string;
     fileName?: string;
 }
@@ -48,6 +51,7 @@ export interface VideoListContainer extends Container {
 
 export interface ServerConfig {
     defaultDriveFolderId: string;
+    maxUploadSizeBytes: number;
 }
 
 export interface FileInfo {

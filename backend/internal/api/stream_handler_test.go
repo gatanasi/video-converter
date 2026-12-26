@@ -82,6 +82,25 @@ func (c *streamClient) received(id string) []models.ConversionStatusResponse {
 	return statuses
 }
 
+// activeIDs waits for the first event, which lists the jobs that were active at the start.
+func (c *streamClient) activeIDs() []string {
+	c.t.Helper()
+	var data string
+	require.Eventually(c.t, func() bool {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		first, _, complete := strings.Cut(c.body.String(), "\n\n")
+		data = first
+		return complete
+	}, waitLimit, time.Millisecond, "the stream never started")
+
+	data, isFirst := strings.CutPrefix(data, "event: connection_established\ndata: ")
+	require.True(c.t, isFirst, "the stream started with %q", data)
+	var event struct{ ActiveIDs []string }
+	require.NoError(c.t, json.Unmarshal([]byte(data), &event))
+	return event.ActiveIDs
+}
+
 func (c *streamClient) waitForEnd(id string) []models.ConversionStatusResponse {
 	c.t.Helper()
 	require.Eventually(c.t, func() bool {
@@ -99,6 +118,7 @@ func TestStream_ShowsActiveJobsAndTheirChanges(t *testing.T) {
 	queued := live.upload()
 
 	stream := live.openStream()
+	assert.Equal(t, []string{running, queued}, stream.activeIDs())
 	require.Eventually(t, func() bool { return len(stream.received(queued)) > 0 }, waitLimit, time.Millisecond)
 	assert.Equal(t, []models.ConversionStatusResponse{live.status(running)}, stream.received(running))
 	assert.Equal(t, []models.ConversionStatusResponse{live.status(queued)}, stream.received(queued))
@@ -119,6 +139,12 @@ func TestStream_ShowsActiveJobsAndTheirChanges(t *testing.T) {
 	case <-time.After(waitLimit):
 		t.Fatal("the stream outlived its client")
 	}
+}
+
+// A client compares the list with the jobs that it shows, so it also needs to know that there are none.
+func TestStream_StartsWithEmptyList(t *testing.T) {
+	stream := startLiveAPI(t).openStream()
+	assert.Equal(t, []string{}, stream.activeIDs())
 }
 
 // A client that reads too slowly may miss progress, but not how a job ended.

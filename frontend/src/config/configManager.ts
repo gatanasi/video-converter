@@ -1,82 +1,21 @@
-type EnvRecord = Record<string, string | undefined>;
-
-interface EnvironmentConfig {
-    apiBaseUrl: string;
-}
-
-const GLOBAL_ENV_KEY = '__VIDEO_CONVERTER_ENV__';
-const API_BASE_URL_KEY = 'VIDEO_CONVERTER_API_BASE_URL';
+import apiService from '../api/apiService.js';
+import { ServerConfig } from '../types';
 
 /**
- * Configuration Manager - Provides utility functions related to configuration, like parsing IDs.
- * Also centralises access to runtime configuration sourced from environment variables.
+ * Configuration Manager - Holds the settings of the server and parses IDs that the user enters.
  */
 class ConfigManager {
-    private readonly environment: EnvironmentConfig;
+    private serverConfig?: ServerConfig;
 
-    constructor() {
-        this.environment = {
-            apiBaseUrl: this.resolveApiBaseUrl()
-        };
+    /** Get the current settings of the server. */
+    async loadServerConfig(): Promise<ServerConfig> {
+        this.serverConfig = await apiService.getServerConfig();
+        return this.serverConfig;
     }
 
-    /**
-     * Retrieve the API base URL from the environment, falling back to an empty string.
-     */
-    get apiBaseUrl(): string {
-        return this.environment.apiBaseUrl;
-    }
-
-    private resolveApiBaseUrl(): string {
-        const rawValue = this.getEnvValue(API_BASE_URL_KEY);
-        if (!rawValue) {
-            return '';
-        }
-
-        // Normalise by trimming whitespace and trailing slashes to keep endpoint joining predictable.
-        const trimmed = rawValue.trim();
-        return trimmed.replace(/\/+$/u, '');
-    }
-
-    private getEnvValue(key: string): string | undefined {
-        const fromGlobal = this.getGlobalEnvValue(key);
-        if (typeof fromGlobal === 'string' && fromGlobal.trim() !== '') {
-            return fromGlobal;
-        }
-
-        const fromProcess = this.getProcessEnvValue(key);
-        if (typeof fromProcess === 'string' && fromProcess.trim() !== '') {
-            return fromProcess;
-        }
-
-        return undefined;
-    }
-
-    private getGlobalEnvValue(key: string): string | undefined {
-        const globalEnv = (globalThis as typeof globalThis & {
-            [GLOBAL_ENV_KEY]?: EnvRecord;
-        })[GLOBAL_ENV_KEY];
-
-        if (globalEnv && typeof globalEnv === 'object') {
-            const value = globalEnv[key];
-            if (typeof value === 'string') {
-                return value;
-            }
-        }
-
-        return undefined;
-    }
-
-    private getProcessEnvValue(key: string): string | undefined {
-        const processEnv = (globalThis as typeof globalThis & {
-            process?: { env?: EnvRecord };
-        }).process?.env;
-
-        if (processEnv && typeof processEnv === 'object') {
-            return processEnv[key];
-        }
-
-        return undefined;
+    /** The largest video that can be uploaded, or undefined while the server has not told it. */
+    get maxUploadSizeBytes(): number | undefined {
+        return this.serverConfig?.maxUploadSizeBytes;
     }
 
     /**

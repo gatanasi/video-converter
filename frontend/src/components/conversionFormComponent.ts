@@ -1,4 +1,4 @@
-import { ConversionOptions, ConversionQuality } from '../types';
+import { ConversionOptions } from '../types';
 import { setLiveText } from '../utils/utils';
 
 /** Keep the visible action and the submitted options tied to the same native controls. */
@@ -43,7 +43,7 @@ export class ConversionFormComponent {
     getConversionOptions(): ConversionOptions {
         return {
             targetFormat: this.format.value,
-            quality: this.quality.value as ConversionQuality,
+            quality: this.quality.value,
             reverseVideo: this.reverse.checked,
             removeSound: this.mute.checked,
         };
