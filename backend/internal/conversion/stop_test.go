@@ -81,7 +81,7 @@ func TestStop_InterruptsRunningAndQueuedJobs(t *testing.T) {
 		return err == nil
 	}, 10*time.Second, 5*time.Millisecond, "ffmpeg never started")
 
-	requireStopWithin(t, converter, converter.killDelay) // So SIGTERM was enough
+	requireStopWithin(t, converter, converter.killDelay/2) // So SIGTERM was enough, without SIGKILL
 
 	assertInterrupted(t, store, "running")
 	assertInterrupted(t, store, "queued")
@@ -142,7 +142,7 @@ while :; do sleep 0.02; done`, exiftoolStarted))
 		return err == nil
 	}, 10*time.Second, 5*time.Millisecond, "exiftool never started")
 
-	requireStopWithin(t, converter, converter.killDelay)
+	requireStopWithin(t, converter, converter.killDelay/2) // So SIGINT was enough, without SIGKILL
 
 	status, ok := store.GetStatus("finished")
 	require.True(t, ok)
