@@ -179,9 +179,8 @@ func (h *Handler) ConvertFromDriveHandler(w http.ResponseWriter, r *http.Request
 	}
 
 	var request models.DriveConversionRequest
-	r.Body = http.MaxBytesReader(w, r.Body, constants.MaxJSONRequestSize)
+	r.Body = maxBytesReader(w, r.Body, constants.MaxJSONRequestSize)
 	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
-		closeIfTooLarge(w, err)
 		log.Printf("WARN: Failed to parse request: %v", err)
 		h.sendErrorResponse(w, "Failed to parse request", http.StatusBadRequest)
 		return
@@ -226,8 +225,8 @@ func (h *Handler) UploadConvertHandler(w http.ResponseWriter, r *http.Request) {
 	defer place.Release()
 
 	id := uuid.NewString()
-	r.Body = http.MaxBytesReader(w, r.Body, h.Config.MaxFileSize+constants.UploadSizeBuffer)
-	form, err := h.receiveUpload(r, id)
+	r.Body = maxBytesReader(w, r.Body, h.Config.MaxFileSize+constants.UploadSizeBuffer)
+	form, err := h.receiveUpload(w, r, id)
 
 	queued := false
 	switch {
@@ -263,7 +262,7 @@ type uploadForm struct {
 
 // receiveUpload reads an upload form and writes the video straight to the uploads directory. The
 // options may come before or after the video. If there is an error, the video may be saved already.
-func (h *Handler) receiveUpload(r *http.Request, conversionID string) (form uploadForm, err error) {
+func (h *Handler) receiveUpload(w http.ResponseWriter, r *http.Request, conversionID string) (form uploadForm, err error) {
 	parts, err := r.MultipartReader()
 	if err != nil {
 		return form, err
@@ -286,7 +285,7 @@ func (h *Handler) receiveUpload(r *http.Request, conversionID string) (form uplo
 			}
 			form.videoName = filestore.SanitizeFilename(part.FileName())
 			path := filepath.Join(h.Config.UploadsDir, conversion.InputFileName(conversionID, form.videoName))
-			size, err := filestore.Save(path, part, h.Config.MaxFileSize)
+			size, err := filestore.Save(path, maxBytesReader(w, part, h.Config.MaxFileSize), h.Config.MaxFileSize)
 			if err != nil {
 				return form, err
 			}
@@ -310,12 +309,11 @@ func (h *Handler) receiveUpload(r *http.Request, conversionID string) (form uplo
 
 // sendUploadError tells the client why its upload could not be received.
 func (h *Handler) sendUploadError(w http.ResponseWriter, err error) {
-	closeIfTooLarge(w, err)
 	log.Printf("WARN: Upload failed: %v", err)
-	var formTooLarge *http.MaxBytesError
+	var tooLarge *http.MaxBytesError
 	var fileError *fs.PathError
 	switch {
-	case errors.Is(err, filestore.ErrTooLarge), errors.As(err, &formTooLarge):
+	case errors.As(err, &tooLarge):
 		h.sendErrorResponse(w, fmt.Sprintf("Upload failed: File exceeds maximum allowed size (%d MB)", h.Config.MaxFileSize/(1024*1024)), http.StatusRequestEntityTooLarge)
 	case errors.As(err, &fileError): // Only operations on our own files fail like this
 		h.sendErrorResponse(w, "Failed to save uploaded file", http.StatusInternalServerError)
@@ -339,14 +337,17 @@ func (h *Handler) sendQueueError(w http.ResponseWriter, err error) {
 	h.sendErrorResponse(w, errMsg, http.StatusServiceUnavailable)
 }
 
-// closeIfTooLarge must be called before the answer to a request that failed with err. If the body
-// or the video in it was over a size limit, it makes net/http answer at once and then close the
-// connection. Otherwise net/http first waits for the rest of the body, which the client may never
-// send.
-func closeIfTooLarge(w http.ResponseWriter, err error) {
-	var bodyTooLarge *http.MaxBytesError
-	if errors.As(err, &bodyTooLarge) || errors.Is(err, filestore.ErrTooLarge) {
-		w.Header().Set("Connection", "close")
+// maxBytesReader is http.MaxBytesReader for the ResponseWriter of a middleware. MaxBytesReader tells
+// only net/http's own writer that the limit is reached. The server then answers without waiting for
+// the rest of the body, which the client may never send. It also keeps the connection open for a
+// moment, so that a client or proxy that still sends can read the answer.
+func maxBytesReader(w http.ResponseWriter, body io.ReadCloser, limit int64) io.ReadCloser {
+	for {
+		wrapper, ok := w.(interface{ Unwrap() http.ResponseWriter })
+		if !ok {
+			return http.MaxBytesReader(w, body, limit)
+		}
+		w = wrapper.Unwrap()
 	}
 }
 
