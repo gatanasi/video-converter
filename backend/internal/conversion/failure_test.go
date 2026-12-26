@@ -16,7 +16,7 @@ func TestFFmpegErrors(t *testing.T) {
 
 	tests := []struct {
 		name  string
-		lines []string // As ffmpeg writes them with "-v level+warning"
+		lines []string // As ffmpeg writes them with "-v +level+warning"
 		want  string
 	}{
 		{"nothing", nil, generic},
@@ -30,6 +30,10 @@ func TestFFmpegErrors(t *testing.T) {
 		{"a single error", []string{"[fatal] Error opening input files: Invalid data found when processing input"},
 			generic + ": Error opening input files: Invalid data found when processing input"},
 		{"only warnings", []string{"[in#0 @ 0x7986c34000] [warning] misdetection possible!"}, generic},
+		{"repeated error", []string{
+			"[in#0 @ 0x793ec34000] [error] moov atom not found",
+			"    Last message repeated 5 times",
+		}, generic + ": moov atom not found"},
 		{"not from ffmpeg", []string{"ffmpeg: error while loading shared libraries: libx265.so.215"}, generic},
 		{"slashes that are no path", []string{"[error] Unsupported frame rate 30000/1001 and/or size"},
 			generic + ": Unsupported frame rate 30000/1001 and/or size"},

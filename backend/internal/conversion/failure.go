@@ -11,7 +11,7 @@ import (
 
 // errorLine matches a line of ffmpeg's output that reports an error. It captures the message
 // without the component that wrote it, such as "[out#0/mp4 @ 0x5c66]", and without the level, which
-// "-v level+warning" adds. x265 writes its own lines and always adds the level.
+// "-v +level+warning" adds. x265 writes its own lines and always adds the level.
 var errorLine = regexp.MustCompile(`^(?:x265 |\[[^\]]+ @ [^\]]+\] )*\[(?:error|fatal|panic)\]:? *(.+)`)
 
 // absolutePath matches a slash that does not continue a word, or a Windows drive. FFmpeg writes
