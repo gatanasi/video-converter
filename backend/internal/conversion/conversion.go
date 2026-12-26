@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"log"
 	"os"
@@ -20,6 +19,7 @@ import (
 	"time"
 
 	"github.com/gatanasi/video-converter/internal/constants"
+	"github.com/gatanasi/video-converter/internal/filestore"
 	"github.com/gatanasi/video-converter/internal/utils"
 )
 
@@ -52,7 +52,7 @@ func (c *VideoConverter) Start() {
 // Stop refuses new jobs, fails the current ones, and waits until their files are removed.
 func (c *VideoConverter) Stop() {
 	for _, job := range c.store.stop("Conversion interrupted: the server is shutting down") {
-		removeFile(job.InputPath)
+		filestore.Remove(job.InputPath)
 	}
 	c.wg.Wait() // Wait for all worker goroutines to exit
 	log.Println("All conversion workers stopped")
@@ -67,7 +67,7 @@ func (c *VideoConverter) Abort(id string) error {
 	}
 	log.Printf("INFO [job %s]: Aborted by user", id)
 	if wasQueued {
-		removeFile(job.InputPath)
+		filestore.Remove(job.InputPath)
 	}
 	return nil
 }
@@ -177,7 +177,7 @@ func (c *VideoConverter) command(ctx context.Context, stopSignal os.Signal, name
 // comes after the video is complete. Nothing of the job is left on disk when process returns,
 // except the published video.
 func (c *VideoConverter) process(ctx context.Context, job Job) {
-	defer removeFile(job.InputPath)
+	defer filestore.Remove(job.InputPath)
 
 	if job.Download != nil {
 		if err := job.Download(ctx, job.InputPath); err != nil {
@@ -268,27 +268,35 @@ func (c *VideoConverter) fail(job Job, message string) {
 
 // runFFmpeg converts the input of a job to outputPath. If it returns false, the job has ended.
 func (c *VideoConverter) runFFmpeg(ctx context.Context, job Job, info mediaInfo, outputPath string) bool {
+	const cannotStart = "Failed to start FFmpeg"
 	args, err := ffmpegArgs(job, info, outputPath)
 	if err != nil {
-		c.fail(job, fmt.Sprintf("Failed to start FFmpeg: %v", err))
+		log.Printf("ERROR [job %s]: %v", job.ID, err)
+		c.fail(job, cannotStart)
 		return false
 	}
 	log.Printf("Executing FFmpeg for job %s: ffmpeg %s", job.ID, strings.Join(args, " "))
 	cmd := c.command(ctx, syscall.SIGTERM, "ffmpeg", args...)
 
 	// With plain writers instead of pipes, Wait returns only after everything is read.
-	var errorTail tailWriter
-	cmd.Stdout = &lineWriter{handle: c.progressHandler(job.ID, info.DurationSeconds)}
-	cmd.Stderr = io.MultiWriter(&errorTail, &lineWriter{handle: func(line string) {
+	var ffmpegErrors ffmpegErrors
+	stderr := &lineWriter{handle: func(line string) {
 		log.Printf("FFmpeg stderr [%s]: %s", job.ID, line)
-	}})
+		ffmpegErrors.add(line)
+	}}
+	cmd.Stdout = &lineWriter{handle: c.progressHandler(job.ID, info.DurationSeconds)}
+	cmd.Stderr = stderr
 
 	if err := cmd.Start(); err != nil {
-		c.fail(job, fmt.Sprintf("Failed to start FFmpeg: %v", err))
+		log.Printf("ERROR [job %s]: %v", job.ID, err)
+		c.fail(job, cannotStart)
 		return false
 	}
-	if err := cmd.Wait(); err != nil {
-		c.fail(job, fmt.Sprintf("FFmpeg execution failed: %v: %s", err, errorTail.String()))
+	err = cmd.Wait()
+	stderr.flush()
+	if err != nil {
+		log.Printf("WARN [job %s]: FFmpeg ended early: %v", job.ID, err)
+		c.fail(job, ffmpegErrors.failureMessage(err))
 		return false
 	}
 	return true
@@ -296,6 +304,10 @@ func (c *VideoConverter) runFFmpeg(ctx context.Context, job Job, info mediaInfo,
 
 // ffmpegArgs returns the arguments that convert the input of a job to outputPath.
 func ffmpegArgs(job Job, info mediaInfo, outputPath string) ([]string, error) {
+	if _, ok := MediaType(job.TargetFormat); !ok {
+		return nil, fmt.Errorf("unsupported target format %q", job.TargetFormat)
+	}
+
 	// Determine optimal thread count (can be adjusted)
 	threadCount := max(runtime.NumCPU()-constants.ThreadCountReserve, constants.MinThreadCount)
 
@@ -304,8 +316,8 @@ func ffmpegArgs(job Job, info mediaInfo, outputPath string) ([]string, error) {
 		"-i", job.InputPath,
 		"-threads", strconv.Itoa(threadCount),
 		"-progress", "pipe:1", // Send progress info to stdout
-		"-nostats",      // Suppress encoding stats on stderr
-		"-v", "warning", // Log level for FFmpeg messages on stderr
+		"-nostats",             // Suppress encoding stats on stderr
+		"-v", "+level+warning", // Write warnings and errors to stderr, and say which is which
 	}
 
 	// Add video filters if requested
@@ -324,21 +336,15 @@ func ffmpegArgs(job Job, info mediaInfo, outputPath string) ([]string, error) {
 		args = append(args, "-c:a", selectAudioCodec(info.AudioCodecs))
 	}
 
-	// Add format-specific arguments (consider making these configurable)
-	switch job.TargetFormat {
-	case "mov", "mp4":
-		args = append(args,
-			"-tag:v", "hvc1",
-			"-c:v", "libx265",
-			"-preset", job.Quality.Preset,
-			"-crf", strconv.Itoa(job.Quality.CRF),
-			"-movflags", "+faststart",
-		)
-	default:
-		return nil, fmt.Errorf("unsupported target format %q", job.TargetFormat)
-	}
-
-	return append(args, outputPath), nil
+	return append(args, // The same for all target formats
+		"-tag:v", "hvc1",
+		"-c:v", "libx265",
+		"-x265-params", "log-level=error", // x265 ignores -v, and would write a summary
+		"-preset", job.Quality.Preset,
+		"-crf", strconv.Itoa(job.Quality.CRF),
+		"-movflags", "+faststart",
+		outputPath,
+	), nil
 }
 
 // copyMetadata copies the metadata of a job's input to the converted video at path. The video

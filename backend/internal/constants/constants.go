@@ -41,10 +41,11 @@ const (
 	// MaxJSONRequestSize is the maximum size for JSON request bodies
 	MaxJSONRequestSize = 1 * 1024 * 1024 // 1 MB
 
-	// MultipartMemoryLimit is the maximum memory used for multipart form parsing
-	MultipartMemoryLimit = 32 << 20 // 32 MB
+	// UploadOptionMaxLength is how long an option in an upload form may be, in bytes. All valid
+	// values are shorter.
+	UploadOptionMaxLength = 100
 
-	// UploadSizeBuffer is extra buffer added to MaxFileSize for upload handling
+	// UploadSizeBuffer is how much larger than the video an upload form may be
 	UploadSizeBuffer = 1 * 1024 * 1024 // 1 MB
 )
 
@@ -86,10 +87,6 @@ const (
 	// ProcessKillDelay is how long an interrupted ffmpeg or exiftool may take to exit before
 	// it is killed
 	ProcessKillDelay = 5 * time.Second
-
-	// FFmpegErrorTailSize is how many bytes of ffmpeg's error output are kept. The cause of a
-	// failure is at the end.
-	FFmpegErrorTailSize = 4 * 1024
 
 	// MaxOutputLineLength is how much of one line of ffmpeg's output is processed
 	MaxOutputLineLength = 4 * 1024

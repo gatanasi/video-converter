@@ -7,6 +7,7 @@ import (
 	"log"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -69,6 +70,31 @@ func TestErrorWithoutAPIKeyIsNotRewritten(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "File not found")
 	assert.NotContains(t, err.Error(), "[REDACTED]")
+}
+
+func TestDownloadFile_RespectsMaximumSize(t *testing.T) {
+	const content = "0123456789"
+	for name, reportLength := range map[string]bool{"reported size": true, "unreported size": false} {
+		t.Run(name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				if !reportLength {
+					_ = http.NewResponseController(w).Flush() // The headers go out without a Content-Length
+				}
+				_, _ = w.Write([]byte(content))
+			}))
+			t.Cleanup(server.Close)
+			client := &Client{BaseURL: server.URL + "/files"}
+			path := filepath.Join(t.TempDir(), "video.mp4")
+
+			require.Error(t, client.DownloadFile(t.Context(), "file-id", path, int64(len(content)-1)))
+			assert.NoFileExists(t, path)
+
+			require.NoError(t, client.DownloadFile(t.Context(), "file-id", path, int64(len(content))))
+			saved, err := os.ReadFile(path)
+			require.NoError(t, err)
+			assert.Equal(t, content, string(saved))
+		})
+	}
 }
 
 // eachRequest runs a test for both kinds of requests.

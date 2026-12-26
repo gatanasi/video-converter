@@ -9,8 +9,8 @@ import (
 type Config struct {
 	Port                 string
 	MaxFileSize          int64
-	UploadsDir           string
-	ConvertedDir         string
+	UploadsDir           string // Absolute path
+	ConvertedDir         string // Absolute path
 	GoogleDriveAPIKey    string
 	WorkerCount          int
 	AllowedOrigins       []string
@@ -21,10 +21,8 @@ type Config struct {
 type ConversionResponse struct {
 	Success      bool   `json:"success"`
 	Message      string `json:"message,omitempty"`
-	DownloadURL  string `json:"downloadUrl,omitempty"` // Used in status response
 	ConversionID string `json:"conversionId,omitempty"`
 	Error        string `json:"error,omitempty"`
-	Details      string `json:"details,omitempty"` // Potentially more detailed error info
 }
 
 // QualitySetting describes the encoder parameters for a named quality option.
@@ -41,7 +39,6 @@ const DefaultQualityName = "default"
 type DriveConversionRequest struct {
 	FileID       string `json:"fileId"`
 	FileName     string `json:"fileName"`
-	MimeType     string `json:"mimeType"`
 	TargetFormat string `json:"targetFormat"`
 	Quality      string `json:"quality"`
 	ReverseVideo bool   `json:"reverseVideo"`
@@ -83,5 +80,3 @@ type FileInfo struct {
 	ModTime time.Time `json:"modTime"`
 	URL     string    `json:"url"` // Download URL for the file
 }
-
-// --- End of Global State Management ---

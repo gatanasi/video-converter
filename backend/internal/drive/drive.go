@@ -11,11 +11,11 @@ import (
 	"log"
 	"net/http"
 	"net/url"
-	"os"
 	"strings"
 	"time"
 
 	"github.com/gatanasi/video-converter/internal/constants"
+	"github.com/gatanasi/video-converter/internal/filestore"
 	"github.com/gatanasi/video-converter/internal/models"
 	"github.com/gatanasi/video-converter/internal/utils"
 )
@@ -110,36 +110,9 @@ func (c *Client) DownloadFile(ctx context.Context, fileID, destinationPath strin
 			fileID, contentLength, maxFileSize)
 	}
 
-	// Create the destination file
-	out, err := os.Create(destinationPath)
+	written, err := filestore.Save(destinationPath, resp.Body, maxFileSize) // The reported length may be wrong or missing
 	if err != nil {
-		return fmt.Errorf("failed to create output file %s: %w", destinationPath, err)
-	}
-	defer func() {
-		if closeErr := out.Close(); closeErr != nil { // Ensure file handle is closed
-			log.Printf("WARN: Error closing output file %s for file ID %s: %v", destinationPath, fileID, closeErr)
-		}
-	}()
-
-	// Use io.LimitedReader to enforce maxFileSize during download, even if Content-Length was wrong/missing
-	limitedReader := &io.LimitedReader{R: resp.Body, N: maxFileSize + 1} // Read one extra byte to detect oversize
-
-	written, err := io.Copy(out, limitedReader)
-	if err != nil {
-		// Clean up partially written file on copy error
-		if removeErr := os.Remove(destinationPath); removeErr != nil && !os.IsNotExist(removeErr) {
-			log.Printf("WARN: Failed to remove partially written file %s: %v", destinationPath, removeErr)
-		}
-		return fmt.Errorf("failed to write file %s during download: %w", destinationPath, err)
-	}
-
-	// Check if the limit was hit
-	if limitedReader.N <= 0 {
-		// Clean up oversized file
-		if removeErr := os.Remove(destinationPath); removeErr != nil && !os.IsNotExist(removeErr) {
-			log.Printf("WARN: Failed to remove oversized file %s: %v", destinationPath, removeErr)
-		}
-		return fmt.Errorf("file ID %s download exceeded maximum size of %d bytes", fileID, maxFileSize)
+		return fmt.Errorf("failed to save file ID %s: %w", fileID, err)
 	}
 
 	log.Printf("Successfully downloaded %s for file ID %s to %s", utils.FormatBytesToMB(written), fileID, destinationPath)

@@ -6,13 +6,15 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 
@@ -61,83 +63,37 @@ func (h *Handler) SetupRoutes(mux *http.ServeMux) {
 	mux.HandleFunc(RouteDeleteFile, h.DeleteFileHandler)
 	mux.HandleFunc(RouteDownload, h.DownloadHandler)
 
-	// --- Static File Serving ---
-	staticDir := "static"
-	if _, err := os.Stat(staticDir); os.IsNotExist(err) {
-		log.Printf("WARN: Static file directory '%s' not found. Frontend assets will not be served.", staticDir)
-		// Handle root path minimally if static dir is missing
-		mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-			// Only handle exact root path if static dir is missing and it's not an API call
-			if r.URL.Path == "/" {
-				http.NotFound(w, r)
-			} else {
-				http.NotFound(w, r)
-			}
-		})
-		return
-	} else {
-		log.Printf("Serving static files and index.html from: %s", staticDir)
+	// The frontend has no client-side routes, so every path except "/" has to be a file
+	if _, err := os.Stat(staticDir); err != nil {
+		log.Printf("WARN: Frontend will not be served: %v", err)
 	}
-
-	// Serve static files and the main index.html using a single handler for non-API routes
-	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		// Basic check to prevent serving API/download routes via this handler
-		if strings.HasPrefix(r.URL.Path, "/api/") || strings.HasPrefix(r.URL.Path, "/download/") {
-			http.NotFound(w, r) // Let the more specific handlers deal with these
-			return
-		}
-
-		// Prevent path traversal
-		if strings.Contains(r.URL.Path, "..") {
-			http.Error(w, "Invalid path", http.StatusBadRequest)
-			return
-		}
-
-		// Determine the target file path relative to staticDir
-		requestedPath := r.URL.Path
-		if requestedPath == "/" {
-			requestedPath = "index.html" // Serve index.html for the root
-		} else {
-			// Remove leading slash for joining with staticDir
-			requestedPath = strings.TrimPrefix(requestedPath, "/")
-		}
-		filePath := filepath.Join(staticDir, requestedPath)
-
-		// Check if the file exists
-		fileInfo, err := os.Stat(filePath)
-		if err != nil {
-			if os.IsNotExist(err) {
-				// File doesn't exist, assume client-side routing and serve index.html
-				// Avoid logging for every potential client-side route
-				// log.Printf("Static file %s not found, serving index.html for client-side routing", filePath)
-				indexPath := filepath.Join(staticDir, "index.html")
-				http.ServeFile(w, r, indexPath)
-			} else {
-				// Other error (e.g., permission denied)
-				log.Printf("ERROR: Error accessing static file %s: %v", filePath, err)
-				http.Error(w, "Internal Server Error", http.StatusInternalServerError)
-			}
-			return
-		}
-
-		// Check if it's a directory
-		if fileInfo.IsDir() {
-			// Don't serve directories, serve index.html instead (or 404/403 if preferred)
-			indexPath := filepath.Join(staticDir, "index.html")
-			http.ServeFile(w, r, indexPath)
-			return
-		}
-
-		// File exists and is not a directory, serve it
-		// http.ServeFile automatically sets Content-Type based on extension
-		http.ServeFile(w, r, filePath)
+	mux.HandleFunc("/{$}", func(w http.ResponseWriter, r *http.Request) {
+		http.ServeFile(w, r, filepath.Join(staticDir, "index.html"))
 	})
+	mux.Handle("/", http.FileServer(filesOnly{staticDir}))
+}
+
+// staticDir holds the built frontend. It is relative to the working directory.
+const staticDir = "static"
+
+// filesOnly is an http.Dir without directories, which http.FileServer would list.
+type filesOnly struct{ http.Dir }
+
+func (d filesOnly) Open(name string) (http.File, error) {
+	file, err := d.Dir.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	if info, err := file.Stat(); err != nil || info.IsDir() {
+		_ = file.Close() // Nothing was written to it
+		return nil, fs.ErrNotExist
+	}
+	return file, nil
 }
 
 // ListDriveVideosHandler lists videos from a Google Drive folder.
 func (h *Handler) ListDriveVideosHandler(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		h.sendErrorResponse(w, "Method not allowed", http.StatusMethodNotAllowed)
+	if !h.allowMethods(w, r, http.MethodGet) {
 		return
 	}
 
@@ -159,213 +115,74 @@ func (h *Handler) ListDriveVideosHandler(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	if err != nil {
-		genericErrMsg := "Failed to list videos from Google Drive"
 		level := "ERROR"
 		if r.Context().Err() != nil { // The browser has gone, which is not a fault
 			level = "WARN"
 		}
-		log.Printf("%s: %s: %v", level, genericErrMsg, err)
-		h.sendErrorResponse(w, genericErrMsg, http.StatusInternalServerError)
+		log.Printf("%s: Failed to list videos from Google Drive: %v", level, err)
+		h.sendErrorResponse(w, "Failed to list videos from Google Drive", http.StatusInternalServerError)
 		return
 	}
 
 	h.sendJSONResponse(w, videos, http.StatusOK)
 }
 
-// isPathWithinBase checks if the targetPath is safely within the baseDir.
-// It resolves both paths to absolute paths for comparison.
-func isPathWithinBase(baseDir, targetPath string) (bool, error) {
-	absBaseDir, err := filepath.Abs(baseDir)
+var (
+	errInvalidFilename = errors.New("invalid filename")
+	errNotRegularFile  = errors.New("not a regular file")
+)
+
+// convertedFile returns the path of a converted file whose name comes from a client. Only
+// regular files directly in the converted directory have one. If there is no such file, the
+// error is fs.ErrNotExist.
+func (h *Handler) convertedFile(filename string) (string, error) {
+	if filename == "" || strings.Contains(filename, "..") || strings.ContainsAny(filename, `/\`) {
+		return "", errInvalidFilename
+	}
+	path := filepath.Join(h.Config.ConvertedDir, filename)
+	info, err := os.Lstat(path) // Not Stat, which would follow a symlink out of the directory
 	if err != nil {
-		log.Printf("CRITICAL: Could not determine absolute path for base directory '%s': %v", baseDir, err)
-		return false, fmt.Errorf("internal server configuration error (base dir)")
+		return "", err
 	}
-
-	absTargetPath, err := filepath.Abs(targetPath)
-	if err != nil {
-		// Don't log targetPath directly here if it might be malicious
-		log.Printf("WARN: Could not determine absolute path for target path during validation: %v", err)
-		return false, fmt.Errorf("invalid target path generated")
+	if !info.Mode().IsRegular() {
+		return "", errNotRegularFile
 	}
-
-	// Check if the absolute target path starts with the absolute base directory path followed by a separator,
-	// or if the path is exactly the base directory (less likely for files but included for completeness).
-	if !strings.HasPrefix(absTargetPath, absBaseDir+string(os.PathSeparator)) && absTargetPath != absBaseDir {
-		log.Printf("WARN: Security check failed: Path '%s' is outside of base directory '%s'.", absTargetPath, absBaseDir)
-		return false, nil // Path is outside, but not necessarily an error state, just fails the check.
-	}
-
-	return true, nil
+	return path, nil
 }
 
-func resolveAndValidateSubPath(baseDirConfig string, relativeSubPath string) (string, error) {
-	// Resolve base directory
-	absBaseDir, err := filepath.Abs(baseDirConfig)
-	if err != nil {
-		log.Printf("CRITICAL: Could not determine absolute path for base directory '%s': %v", baseDirConfig, err)
-		// Use a generic error message to avoid leaking internal paths
-		return "", fmt.Errorf("internal server configuration error (base dir)")
+// startConversion queues a job and answers the request, with message if that worked. The caller
+// describes the job except for its output, which is named after the sanitized fileName. If the
+// result is false, the input still belongs to the caller.
+func (h *Handler) startConversion(w http.ResponseWriter, job conversion.Job, fileName string, enqueue func(conversion.Job) error, message string) bool {
+	if _, ok := conversion.MediaType(job.TargetFormat); !ok {
+		h.sendErrorResponse(w, "Invalid target format specified", http.StatusBadRequest)
+		return false
 	}
 
-	// Clean and resolve the full path for the subpath
-	cleanSubPath := filepath.Clean(relativeSubPath)
-	absSubPath, err := filepath.Abs(filepath.Join(absBaseDir, cleanSubPath))
-	if err != nil {
-		log.Printf("WARN: Could not determine absolute path for subpath '%s' within base '%s': %v", relativeSubPath, baseDirConfig, err)
-		return "", fmt.Errorf("invalid file path generated")
-	}
-
-	// Ensure the resolved path is within the base directory
-	if !strings.HasPrefix(absSubPath, absBaseDir) {
-		log.Printf("SECURITY: Path traversal attempt detected. Subpath: '%s', Base: '%s'", relativeSubPath, baseDirConfig)
-		return "", fmt.Errorf("invalid file path: access outside allowed directory")
-	}
-	// Security check: Ensure the final path is strictly within the intended base directory.
-	// Check if the path starts with the base directory followed by a path separator,
-	// or if the path is exactly the base directory (for cases where relativeSubPath might be "." or empty, though handled elsewhere).
-	relPath, err := filepath.Rel(absBaseDir, absSubPath)
-	if err != nil || strings.HasPrefix(relPath, "..") || filepath.IsAbs(relPath) {
-		log.Printf("WARN: Invalid path detected (outside designated directory): Subpath='%s', Resolved='%s', BaseDir='%s'.",
-			relativeSubPath, absSubPath, absBaseDir)
-		return "", fmt.Errorf("invalid file path generated (security check failed)")
-	}
-
-	return absSubPath, nil
-}
-
-func (h *Handler) resolveAndValidatePaths(baseFileName, targetFormat, conversionID string) (absInputPath, absOutputPath string, err error) {
-	// Generate relative filenames using conversionID for uniqueness
-	fileNameWithoutExt := strings.TrimSuffix(baseFileName, filepath.Ext(baseFileName))
-	inputFileName := conversion.InputFileName(conversionID, baseFileName)
 	// The first 8 characters of the UUID keep output names short and collisions very unlikely
-	shortID := conversionID[:8]
-	outputFileName := fmt.Sprintf("%s-%s.%s", fileNameWithoutExt, shortID, targetFormat)
+	outputName := fmt.Sprintf("%s-%s.%s", strings.TrimSuffix(fileName, filepath.Ext(fileName)), job.ID[:8], job.TargetFormat)
+	job.OutputPath = filepath.Join(h.Config.ConvertedDir, outputName)
 
-	// Resolve and validate input path
-	absInputPath, err = resolveAndValidateSubPath(h.Config.UploadsDir, inputFileName)
-	if err != nil {
-		log.Printf("WARN: Input path validation failed for '%s': %v", inputFileName, err)
-		return "", "", fmt.Errorf("invalid input file path generated: %w", err)
-	}
-
-	// Resolve and validate output path
-	absOutputPath, err = resolveAndValidateSubPath(h.Config.ConvertedDir, outputFileName)
-	if err != nil {
-		log.Printf("WARN: Output path validation failed for '%s': %v", outputFileName, err)
-		return "", "", fmt.Errorf("invalid output file path generated: %w", err)
-	}
-
-	return absInputPath, absOutputPath, nil
-}
-
-func (h *Handler) resolveAndValidateConvertedFilePath(r *http.Request, urlPrefix string) (absFilePath, filename string, err error) {
-	filename = strings.TrimPrefix(r.URL.Path, urlPrefix)
-	// Basic filename validation (prevent directory traversal, empty names, etc.)
-	if filename == "" || strings.Contains(filename, "..") || strings.ContainsAny(filename, "/\\") {
-		log.Printf("WARN: Invalid filename requested via URL %s: %s", r.URL.Path, filename)
-		return "", "", fmt.Errorf("invalid filename")
-	}
-
-	// Resolve and validate the path using the helper
-	absFilePath, err = resolveAndValidateSubPath(h.Config.ConvertedDir, filename)
-	if err != nil {
-		log.Printf("WARN: Converted file path validation failed for filename '%s' from URL '%s': %v", filename, r.URL.Path, err)
-		// Map the generic helper error to a more context-specific one for the user.
-		if strings.Contains(err.Error(), "security check failed") || strings.Contains(err.Error(), "invalid file path generated") {
-			return "", "", fmt.Errorf("invalid filename")
-		}
-		if strings.Contains(err.Error(), "internal server configuration error") {
-			return "", "", fmt.Errorf("internal server configuration error")
-		}
-		return "", "", fmt.Errorf("failed to validate file path: %w", err)
-	}
-
-	return absFilePath, filename, nil
-}
-
-// validateFileSafety performs security validations for file operations:
-// 1. Checks if the path is within the allowed base directory
-// 2. Ensures the path exists and is a regular file (not a directory or symlink)
-// Returns the file info if validation passes, along with an error explaining any failure
-func (h *Handler) validateFileSafety(baseDir, filePath, operationContext string) (os.FileInfo, error) {
-	// 1. First verify the path is within the allowed directory
-	validPath, validationErr := isPathWithinBase(baseDir, filePath)
-	if validationErr != nil {
-		log.Printf("SECURITY [%s]: Validation error for file operation - %s: %v",
-			operationContext, filePath, validationErr)
-		return nil, fmt.Errorf("internal server error")
-	}
-
-	if !validPath {
-		log.Printf("SECURITY [%s]: Rejected file operation - path outside allowed directory: %s",
-			operationContext, filePath)
-		return nil, fmt.Errorf("invalid file path")
-	}
-
-	// 2. Check that the path exists and is a regular file (not a symlink or directory)
-	fileInfo, err := os.Lstat(filePath) // Lstat doesn't follow symlinks
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil, fmt.Errorf("file not found")
-		}
-		log.Printf("ERROR [%s]: Cannot stat file for operation - %s: %v",
-			operationContext, filePath, err)
-		return nil, fmt.Errorf("error accessing file")
-	}
-
-	// Ensure it's a regular file
-	if !fileInfo.Mode().IsRegular() {
-		log.Printf("SECURITY [%s]: Rejected file operation - not a regular file: %s",
-			operationContext, filePath)
-		return nil, fmt.Errorf("invalid file type")
-	}
-
-	return fileInfo, nil
-}
-
-// safeRemoveFile safely removes a file after performing security validations
-// Returns true if removal was successful or the file didn't exist, false otherwise
-func (h *Handler) safeRemoveFile(baseDir, filePath, operationContext string) bool {
-	_, err := h.validateFileSafety(baseDir, filePath, operationContext)
-	if err != nil {
-		if err.Error() == "file not found" {
-			// File doesn't exist anyway, so removal is "successful"
-			return true
-		}
-		// All other validation errors indicate failure
+	if err := enqueue(job); err != nil {
+		h.sendQueueError(w, err)
 		return false
 	}
-
-	// All validations passed, proceed with removal
-	if err := os.Remove(filePath); err != nil {
-		log.Printf("ERROR [%s]: Failed to remove file %s: %v",
-			operationContext, filePath, err)
-		return false
-	}
-
+	log.Printf("Job %s queued (File: %s)", job.ID, filepath.Base(job.InputPath))
+	h.sendJSONResponse(w, models.ConversionResponse{Success: true, Message: message, ConversionID: job.ID}, http.StatusAccepted)
 	return true
 }
 
-// safeAccessFile validates a file for safe download
-// Returns the file info if the file is safe to access, or an error if not
-func (h *Handler) safeAccessFile(baseDir, filePath, operationContext string) (os.FileInfo, error) {
-	// Simply delegate to the common validation function - it already does everything we need
-	return h.validateFileSafety(baseDir, filePath, operationContext)
-}
-
+// ConvertFromDriveHandler queues the conversion of a Google Drive file. A worker downloads it.
 func (h *Handler) ConvertFromDriveHandler(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		h.sendErrorResponse(w, "Method not allowed", http.StatusMethodNotAllowed)
+	if !h.allowMethods(w, r, http.MethodPost) {
 		return
 	}
 
 	var request models.DriveConversionRequest
 	r.Body = http.MaxBytesReader(w, r.Body, constants.MaxJSONRequestSize)
 	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
-		closeIfTooLarge(w, err)
-		errMsg := fmt.Sprintf("Failed to parse request: %v", err)
-		log.Printf("WARN: %s", errMsg)
-		h.sendErrorResponse(w, errMsg, http.StatusBadRequest)
+		log.Printf("WARN: Failed to parse request: %v", err)
+		h.sendErrorResponse(w, "Failed to parse request", http.StatusBadRequest)
 		return
 	}
 
@@ -378,63 +195,24 @@ func (h *Handler) ConvertFromDriveHandler(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	validFormats := map[string]bool{"mov": true, "mp4": true}
-	if !validFormats[request.TargetFormat] {
-		h.sendErrorResponse(w, "Invalid target format specified", http.StatusBadRequest)
-		return
-	}
-
-	qualitySetting := conversion.ResolveQualitySetting(request.Quality)
-	if request.Quality != "" && !conversion.IsValidQualityName(request.Quality) {
-		log.Printf("WARN: Unknown quality '%s' requested, defaulting to '%s'", request.Quality, qualitySetting.Name)
-	}
-
-	sanitizedBaseName := filestore.SanitizeFilename(request.FileName)
-	if sanitizedBaseName == "" {
-		sanitizedBaseName = fmt.Sprintf("gdrive-video-%s", request.FileID) // Fallback
-	}
-
-	// Generate a unique Conversion ID using UUID
-	conversionID := uuid.NewString()
-
-	// --- Resolve and Validate Paths ---
-	uploadedFilePath, outputFilePath, err := h.resolveAndValidatePaths(sanitizedBaseName, request.TargetFormat, conversionID)
-	if err != nil {
-		h.sendErrorResponse(w, err.Error(), http.StatusBadRequest)
-		return
-	}
-	// --- End Path Resolution ---
-
-	job := conversion.Job{
-		ID:           conversionID,
-		InputPath:    uploadedFilePath,
-		OutputPath:   outputFilePath,
+	id := uuid.NewString()
+	fileName := filestore.SanitizeFilename(request.FileName)
+	h.startConversion(w, conversion.Job{
+		ID:           id,
+		InputPath:    filepath.Join(h.Config.UploadsDir, conversion.InputFileName(id, fileName)),
 		TargetFormat: request.TargetFormat,
-		Quality:      qualitySetting,
+		Quality:      conversion.ResolveQualitySetting(request.Quality),
 		ReverseVideo: request.ReverseVideo,
 		RemoveSound:  request.RemoveSound,
 		Download: func(ctx context.Context, path string) error {
 			return h.Drive.DownloadFile(ctx, request.FileID, path, h.Config.MaxFileSize)
 		},
-	}
-	if err := h.Store.Enqueue(job); err != nil {
-		h.sendQueueError(w, err)
-		return
-	}
-	log.Printf("Job %s queued (Drive file ID: %s)", conversionID, request.FileID)
-
-	response := models.ConversionResponse{
-		Success:      true,
-		Message:      "Conversion job queued successfully",
-		ConversionID: conversionID,
-	}
-	h.sendJSONResponse(w, response, http.StatusAccepted)
+	}, fileName, h.Store.Enqueue, "Conversion job queued successfully")
 }
 
-// UploadConvertHandler handles requests to upload a video file and convert it.
+// UploadConvertHandler saves an uploaded video and queues its conversion.
 func (h *Handler) UploadConvertHandler(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		h.sendErrorResponse(w, "Method not allowed", http.StatusMethodNotAllowed)
+	if !h.allowMethods(w, r, http.MethodPost) {
 		return
 	}
 
@@ -446,158 +224,108 @@ func (h *Handler) UploadConvertHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	defer place.Release()
 
-	// Set max upload size using MaxFileSize from config (ensure it's reasonable for uploads)
-	// Add a buffer for other form fields
-	maxUploadSize := h.Config.MaxFileSize + constants.UploadSizeBuffer
-	r.Body = http.MaxBytesReader(w, r.Body, maxUploadSize)
+	id := uuid.NewString()
+	r.Body = http.MaxBytesReader(w, r.Body, h.Config.MaxFileSize+constants.UploadSizeBuffer)
+	form, err := h.receiveUpload(r, id)
 
-	// Parse the multipart form data
-	// Use a reasonable limit for memory usage during parsing (e.g., 32MB)
-	if err := r.ParseMultipartForm(constants.MultipartMemoryLimit); err != nil {
-		closeIfTooLarge(w, err)
-		if errors.Is(err, http.ErrMissingBoundary) {
-			h.sendErrorResponse(w, "Invalid request: Missing multipart boundary", http.StatusBadRequest)
-		} else if errors.Is(err, http.ErrNotMultipart) {
-			h.sendErrorResponse(w, "Invalid request: Not a multipart request", http.StatusBadRequest)
-		} else if strings.Contains(err.Error(), "request body too large") {
-			h.sendErrorResponse(w, fmt.Sprintf("Upload failed: File exceeds maximum allowed size (%d MB)", h.Config.MaxFileSize/(1024*1024)), http.StatusRequestEntityTooLarge)
-		} else {
-			errMsg := fmt.Sprintf("Failed to parse multipart form: %v", err)
-			log.Printf("WARN: %s", errMsg)
-			h.sendErrorResponse(w, errMsg, http.StatusBadRequest)
-		}
-		return
-	}
-	defer func() {
-		if err := r.MultipartForm.RemoveAll(); err != nil {
-			log.Printf("WARN: Error removing multipart temp files: %v", err)
-		}
-	}()
-
-	// Get the file from the form
-	file, handler, err := r.FormFile("videoFile")
-	if err != nil {
-		if errors.Is(err, http.ErrMissingFile) {
-			h.sendErrorResponse(w, "Missing 'videoFile' part in form data", http.StatusBadRequest)
-		} else {
-			errMsg := fmt.Sprintf("Failed to get file from form: %v", err)
-			log.Printf("WARN: %s", errMsg)
-			h.sendErrorResponse(w, errMsg, http.StatusBadRequest)
-		}
-		return
-	}
-	defer func() {
-		if closeErr := file.Close(); closeErr != nil {
-			log.Printf("WARN: Error closing uploaded file handle: %v", closeErr)
-		}
-	}()
-
-	// Get conversion options from form values
-	targetFormat := r.FormValue("targetFormat")
-	reverseVideoStr := r.FormValue("reverseVideo")
-	removeSoundStr := r.FormValue("removeSound")
-	qualityStr := r.FormValue("quality")
-
-	if targetFormat == "" {
+	queued := false
+	switch {
+	case err != nil:
+		h.sendUploadError(w, err)
+	case form.videoPath == "":
+		h.sendErrorResponse(w, "Missing 'videoFile' part in form data", http.StatusBadRequest)
+	case form.options.Get("targetFormat") == "":
 		h.sendErrorResponse(w, "Missing required field: targetFormat", http.StatusBadRequest)
-		return
+	default:
+		queued = h.startConversion(w, conversion.Job{
+			ID:           id,
+			InputPath:    form.videoPath,
+			TargetFormat: form.options.Get("targetFormat"),
+			Quality:      conversion.ResolveQualitySetting(form.options.Get("quality")),
+			ReverseVideo: form.options.Get("reverseVideo") == "true",
+			RemoveSound:  form.options.Get("removeSound") == "true",
+		}, form.videoName, place.Enqueue, "Upload successful, conversion job queued")
 	}
-	validFormats := map[string]bool{"mov": true, "mp4": true}
-	if !validFormats[targetFormat] {
-		h.sendErrorResponse(w, "Invalid target format specified", http.StatusBadRequest)
-		return
+	if !queued && form.videoPath != "" {
+		filestore.Remove(form.videoPath)
 	}
+}
 
-	reverseVideo := reverseVideoStr == "true"
-	removeSound := removeSoundStr == "true"
-	qualitySetting := conversion.ResolveQualitySetting(qualityStr)
-	if qualityStr != "" && !conversion.IsValidQualityName(qualityStr) {
-		log.Printf("WARN: Unknown quality '%s' requested via upload, defaulting to '%s'", qualityStr, qualitySetting.Name)
-	}
+var errOptionTooLong = errors.New("an option of the upload form is too long")
 
-	// --- Prepare file paths and job details ---
-	originalFileName := filepath.Base(handler.Filename)
-	sanitizedBaseName := filestore.SanitizeFilename(originalFileName)
-	// Generate a unique Conversion ID using UUID
-	conversionID := uuid.NewString()
-	if sanitizedBaseName == "" {
-		// Use the generated conversionID for a unique fallback name
-		sanitizedBaseName = fmt.Sprintf("upload-%s", conversionID)
-		log.Printf("WARN: Sanitized filename was empty for original '%s', using fallback: %s", originalFileName, sanitizedBaseName)
-	}
+// uploadForm is what receiveUpload got from a client.
+type uploadForm struct {
+	videoPath string // The saved video; empty if there is none
+	videoName string // Its sanitized name
+	options   url.Values
+}
 
-	// --- Resolve and Validate Paths ---
-	uploadedFilePath, outputFilePath, err := h.resolveAndValidatePaths(sanitizedBaseName, targetFormat, conversionID)
+// receiveUpload reads an upload form and writes the video straight to the uploads directory. The
+// options may come before or after the video. If there is an error, the video may be saved already.
+func (h *Handler) receiveUpload(r *http.Request, conversionID string) (form uploadForm, err error) {
+	parts, err := r.MultipartReader()
 	if err != nil {
-		h.sendErrorResponse(w, err.Error(), http.StatusBadRequest)
-		return
+		return form, err
 	}
-	// --- End Path Resolution ---
-
-	// --- Save the uploaded file ---
-	log.Printf("Saving uploaded file for job %s: %s -> %s", conversionID, originalFileName, uploadedFilePath)
-	outFile, err := os.Create(uploadedFilePath)
-	if err != nil {
-		errMsg := fmt.Sprintf("Failed to create file for saving upload: %v", err)
-		log.Printf("ERROR [job %s]: %s", conversionID, errMsg)
-		h.sendErrorResponse(w, errMsg, http.StatusInternalServerError)
-		return
-	}
-	defer func() {
-		if closeErr := outFile.Close(); closeErr != nil {
-			log.Printf("WARN [job %s]: Error closing saved upload file %s: %v", conversionID, uploadedFilePath, closeErr)
+	// Like http.Request.FormValue, accept options in the URL and use the first of several values
+	form.options = r.URL.Query()
+	for {
+		part, err := parts.NextPart()
+		if err == io.EOF { // Not errors.Is: a wrapped EOF means that the form is incomplete
+			return form, nil
 		}
-	}()
+		if err != nil {
+			return form, err
+		}
 
-	// Copy the file content, respecting MaxFileSize again just in case
-	limitedReader := &io.LimitedReader{R: file, N: h.Config.MaxFileSize + 1}
-	written, err := io.Copy(outFile, limitedReader)
-	if err != nil {
-		// Clean up partially written file
-		// Replace with safe file removal
-		h.safeRemoveFile(h.Config.UploadsDir, uploadedFilePath, fmt.Sprintf("job %s", conversionID))
-
-		errMsg := fmt.Sprintf("Failed to save uploaded file: %v", err)
-		log.Printf("ERROR [job %s]: %s", conversionID, errMsg)
-		h.sendErrorResponse(w, errMsg, http.StatusInternalServerError)
-		return
+		switch name := part.FormName(); name {
+		case "videoFile":
+			if part.FileName() == "" || form.videoPath != "" {
+				continue
+			}
+			form.videoName = filestore.SanitizeFilename(part.FileName())
+			path := filepath.Join(h.Config.UploadsDir, conversion.InputFileName(conversionID, form.videoName))
+			size, err := filestore.Save(path, part, h.Config.MaxFileSize)
+			if err != nil {
+				return form, err
+			}
+			form.videoPath = path
+			log.Printf("Saved upload %q for job %s (%s)", part.FileName(), conversionID, utils.FormatBytesToMB(size))
+		case "targetFormat", "quality", "reverseVideo", "removeSound":
+			if form.options.Has(name) {
+				continue
+			}
+			value, err := io.ReadAll(io.LimitReader(part, constants.UploadOptionMaxLength+1)) // One more byte shows that there is more
+			if err != nil {
+				return form, err
+			}
+			if len(value) > constants.UploadOptionMaxLength {
+				return form, errOptionTooLong
+			}
+			form.options.Set(name, string(value))
+		}
 	}
+}
 
-	// Check if the limit was hit during copy
-	if limitedReader.N <= 0 {
-		// Clean up oversized file
-		// Replace with safe file removal
-		h.safeRemoveFile(h.Config.UploadsDir, uploadedFilePath, fmt.Sprintf("job %s", conversionID))
-
+// sendUploadError tells the client why its upload could not be received.
+func (h *Handler) sendUploadError(w http.ResponseWriter, err error) {
+	log.Printf("WARN: Upload failed: %v", err)
+	var formTooLarge *http.MaxBytesError
+	var fileError *fs.PathError
+	switch {
+	case errors.Is(err, filestore.ErrTooLarge), errors.As(err, &formTooLarge):
 		h.sendErrorResponse(w, fmt.Sprintf("Upload failed: File exceeds maximum allowed size (%d MB)", h.Config.MaxFileSize/(1024*1024)), http.StatusRequestEntityTooLarge)
-		return
+	case errors.As(err, &fileError): // Only operations on our own files fail like this
+		h.sendErrorResponse(w, "Failed to save uploaded file", http.StatusInternalServerError)
+	case errors.Is(err, errOptionTooLong):
+		h.sendErrorResponse(w, "Invalid request: An option is too long", http.StatusBadRequest)
+	case errors.Is(err, http.ErrNotMultipart):
+		h.sendErrorResponse(w, "Invalid request: Not a multipart request", http.StatusBadRequest)
+	case errors.Is(err, http.ErrMissingBoundary):
+		h.sendErrorResponse(w, "Invalid request: Missing multipart boundary", http.StatusBadRequest)
+	default:
+		h.sendErrorResponse(w, "Failed to parse multipart form", http.StatusBadRequest)
 	}
-	log.Printf("Successfully saved %s for job %s from upload %s", utils.FormatBytesToMB(written), conversionID, originalFileName)
-
-	// --- Queue the conversion job ---
-	job := conversion.Job{
-		ID:           conversionID,
-		InputPath:    uploadedFilePath,
-		OutputPath:   outputFilePath,
-		TargetFormat: targetFormat,
-		Quality:      qualitySetting,
-		ReverseVideo: reverseVideo,
-		RemoveSound:  removeSound,
-	}
-	if err := place.Enqueue(job); err != nil {
-		// Attempt to remove the saved uploaded file
-		h.safeRemoveFile(h.Config.UploadsDir, uploadedFilePath, fmt.Sprintf("job %s", conversionID))
-		h.sendQueueError(w, err)
-		return
-	}
-	log.Printf("Job %s queued (File: %s)", conversionID, filepath.Base(uploadedFilePath))
-
-	response := models.ConversionResponse{
-		Success:      true,
-		Message:      "Upload successful, conversion job queued",
-		ConversionID: conversionID,
-	}
-	h.sendJSONResponse(w, response, http.StatusAccepted)
 }
 
 // sendQueueError tells the client why its job was not accepted.
@@ -609,18 +337,12 @@ func (h *Handler) sendQueueError(w http.ResponseWriter, err error) {
 	h.sendErrorResponse(w, errMsg, http.StatusServiceUnavailable)
 }
 
-// closeIfTooLarge must be called before the answer to a request that failed with err. If the
-// body was over a size limit, it makes net/http answer at once and then close the connection.
-// Otherwise net/http first waits for the rest of the body, which the client may never send.
-func closeIfTooLarge(w http.ResponseWriter, err error) {
-	var bodyTooLarge *http.MaxBytesError
-	if errors.As(err, &bodyTooLarge) {
-		w.Header().Set("Connection", "close")
-	}
-}
-
 // StatusHandler returns the status of a conversion job.
 func (h *Handler) StatusHandler(w http.ResponseWriter, r *http.Request) {
+	if !h.allowMethods(w, r, http.MethodGet) {
+		return
+	}
+
 	id := strings.TrimPrefix(r.URL.Path, RouteConversionStatus)
 	if id == "" {
 		h.sendErrorResponse(w, "Conversion ID not specified", http.StatusBadRequest)
@@ -638,52 +360,39 @@ func (h *Handler) StatusHandler(w http.ResponseWriter, r *http.Request) {
 
 // DownloadHandler serves the converted file.
 func (h *Handler) DownloadHandler(w http.ResponseWriter, r *http.Request) {
-	filePath, filename, err := h.resolveAndValidateConvertedFilePath(r, RouteDownload)
-	if err != nil {
-		if err.Error() == "internal server configuration error" {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-		} else {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-		}
+	if !h.allowMethods(w, r, http.MethodGet, http.MethodHead) {
 		return
 	}
 
-	fileInfo, err := h.safeAccessFile(h.Config.ConvertedDir, filePath, fmt.Sprintf("download %s", filename))
+	filename := strings.TrimPrefix(r.URL.Path, RouteDownload)
+	path, err := h.convertedFile(filename)
 	if err != nil {
-		// Handle different error types with appropriate status codes
-		switch err.Error() {
-		case "file not found":
-			log.Printf("WARN: Requested download file not found: %s", filePath)
-			http.Error(w, "File not found", http.StatusNotFound)
-		case "invalid file path", "invalid file type":
-			log.Printf("WARN: Invalid file requested for download: %s", filePath)
+		log.Printf("WARN: Cannot serve %q: %v", filename, err)
+		switch {
+		case errors.Is(err, errInvalidFilename):
+			http.Error(w, "invalid filename", http.StatusBadRequest)
+		case errors.Is(err, errNotRegularFile):
 			http.Error(w, "Invalid file request", http.StatusBadRequest)
+		case errors.Is(err, fs.ErrNotExist):
+			http.Error(w, "File not found", http.StatusNotFound)
 		default:
-			log.Printf("ERROR: Error stating download file %s: %v", filePath, err)
 			http.Error(w, "Internal server error", http.StatusInternalServerError)
 		}
 		return
 	}
 
-	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=\"%s\"", filename))
-	contentType := "application/octet-stream"
-	ext := strings.ToLower(filepath.Ext(filename))
-	switch ext {
-	case ".mov":
-		contentType = "video/quicktime"
-	case ".mp4":
-		contentType = "video/mp4"
+	contentType, ok := conversion.MediaType(strings.ToLower(strings.TrimPrefix(filepath.Ext(filename), ".")))
+	if !ok {
+		contentType = "application/octet-stream"
 	}
 	w.Header().Set("Content-Type", contentType)
-	w.Header().Set("Content-Length", strconv.FormatInt(fileInfo.Size(), 10))
-
-	http.ServeFile(w, r, filePath)
+	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=\"%s\"", filename))
+	http.ServeFile(w, r, path)
 }
 
 // ListFilesHandler returns a list of available converted files.
 func (h *Handler) ListFilesHandler(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		h.sendErrorResponse(w, "Method not allowed", http.StatusMethodNotAllowed)
+	if !h.allowMethods(w, r, http.MethodGet) {
 		return
 	}
 
@@ -694,9 +403,8 @@ func (h *Handler) ListFilesHandler(w http.ResponseWriter, r *http.Request) {
 			h.sendJSONResponse(w, []models.FileInfo{}, http.StatusOK)
 			return
 		}
-		errMsg := fmt.Sprintf("Failed to list files: %v", err)
-		log.Printf("ERROR: %s", errMsg)
-		h.sendErrorResponse(w, errMsg, http.StatusInternalServerError)
+		log.Printf("ERROR: Failed to list files: %v", err)
+		h.sendErrorResponse(w, "Failed to list files", http.StatusInternalServerError)
 		return
 	}
 
@@ -726,40 +434,40 @@ func (h *Handler) ListFilesHandler(w http.ResponseWriter, r *http.Request) {
 
 // DeleteFileHandler handles deleting a converted file.
 func (h *Handler) DeleteFileHandler(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodDelete {
-		h.sendErrorResponse(w, "Method not allowed", http.StatusMethodNotAllowed)
+	if !h.allowMethods(w, r, http.MethodDelete) {
 		return
 	}
 
-	filePath, filename, err := h.resolveAndValidateConvertedFilePath(r, RouteDeleteFile)
-	if err != nil {
-		if err.Error() == "internal server configuration error" {
-			h.sendErrorResponse(w, err.Error(), http.StatusInternalServerError)
-			return
-		} else {
-			h.sendErrorResponse(w, err.Error(), http.StatusBadRequest)
-			return
-		}
+	filename := strings.TrimPrefix(r.URL.Path, RouteDeleteFile)
+	path, err := h.convertedFile(filename)
+	if err == nil {
+		err = os.Remove(path)
 	}
-
-	// Replace direct os.Remove with safe version
-	if !h.safeRemoveFile(h.Config.ConvertedDir, filePath, fmt.Sprintf("delete %s", filename)) {
+	switch {
+	case err == nil:
+		log.Printf("Deleted file: %s", path)
+	case errors.Is(err, fs.ErrNotExist): // Then there is nothing left to do
+	case errors.Is(err, errInvalidFilename):
+		h.sendErrorResponse(w, "invalid filename", http.StatusBadRequest)
+		return
+	case errors.Is(err, errNotRegularFile):
+		h.sendErrorResponse(w, "Invalid file request", http.StatusBadRequest)
+		return
+	default:
+		log.Printf("ERROR: Failed to delete %q: %v", filename, err)
 		h.sendErrorResponse(w, "Failed to delete file", http.StatusInternalServerError)
 		return
 	}
-
-	log.Printf("Deleted file: %s", filePath)
 	h.sendJSONResponse(w, map[string]interface{}{"success": true, "message": fmt.Sprintf("File '%s' deleted successfully", filename)}, http.StatusOK)
 }
 
 // AbortConversionHandler handles requests to abort a conversion job.
 func (h *Handler) AbortConversionHandler(w http.ResponseWriter, r *http.Request) {
-	id := strings.TrimPrefix(r.URL.Path, RouteConversionAbort)
-	if r.Method != http.MethodPost {
-		h.sendErrorResponse(w, "Method not allowed", http.StatusMethodNotAllowed)
+	if !h.allowMethods(w, r, http.MethodPost) {
 		return
 	}
 
+	id := strings.TrimPrefix(r.URL.Path, RouteConversionAbort)
 	if id == "" {
 		h.sendErrorResponse(w, "Missing conversion ID", http.StatusBadRequest)
 		return
@@ -785,8 +493,7 @@ func (h *Handler) AbortConversionHandler(w http.ResponseWriter, r *http.Request)
 
 // ActiveConversionsHandler returns the conversions that have not ended, oldest first.
 func (h *Handler) ActiveConversionsHandler(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		h.sendErrorResponse(w, "Method not allowed", http.StatusMethodNotAllowed)
+	if !h.allowMethods(w, r, http.MethodGet) {
 		return
 	}
 
@@ -799,8 +506,7 @@ func (h *Handler) ActiveConversionsHandler(w http.ResponseWriter, r *http.Reques
 
 // ActiveConversionsStreamHandler streams conversion updates to clients via Server-Sent Events (SSE).
 func (h *Handler) ActiveConversionsStreamHandler(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		h.sendErrorResponse(w, "Method not allowed", http.StatusMethodNotAllowed)
+	if !h.allowMethods(w, r, http.MethodGet) {
 		return
 	}
 
@@ -913,8 +619,7 @@ func statusResponse(status conversion.Status) models.ConversionStatusResponse {
 
 // ConfigHandler returns relevant configuration values to the client.
 func (h *Handler) ConfigHandler(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		h.sendErrorResponse(w, "Method not allowed", http.StatusMethodNotAllowed)
+	if !h.allowMethods(w, r, http.MethodGet) {
 		return
 	}
 
@@ -925,6 +630,16 @@ func (h *Handler) ConfigHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	h.sendJSONResponse(w, response, http.StatusOK)
+}
+
+// allowMethods returns true for a request with one of the given methods, and answers any other.
+func (h *Handler) allowMethods(w http.ResponseWriter, r *http.Request, methods ...string) bool {
+	if slices.Contains(methods, r.Method) {
+		return true
+	}
+	w.Header().Set("Allow", strings.Join(methods, ", "))
+	h.sendErrorResponse(w, "Method not allowed", http.StatusMethodNotAllowed)
+	return false
 }
 
 // sendJSONResponse sends a JSON response with appropriate headers.

@@ -11,6 +11,7 @@ import (
 
 	"github.com/gatanasi/video-converter/internal/models"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestListFilesHandler(t *testing.T) {
@@ -131,5 +132,99 @@ func TestDownloadHandler(t *testing.T) {
 		env.handler.DownloadHandler(res, req)
 
 		assert.Equal(t, http.StatusBadRequest, res.Code)
+	})
+}
+
+// Only regular files directly in the converted directory can be downloaded or deleted.
+func TestFileRoutes_RefuseEverythingElse(t *testing.T) {
+	const notAName, notAFile = "not a name", "not a file"
+	tests := []struct{ name, kind string }{
+		{"", notAName},
+		{"..", notAName},
+		{"../uploads/secret.mp4", notAName},
+		{`..\uploads\secret.mp4`, notAName},
+		{"folder/inside.mp4", notAName},
+		{"two..dots.mp4", notAName},
+		{".", notAFile},
+		{"folder", notAFile},
+		{"link.mp4", notAFile},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			env := newHandlerTestEnv(t)
+			secret := filepath.Join(env.uploadsDir, "secret.mp4")
+			inside := filepath.Join(env.convertedDir, "folder", "inside.mp4")
+			require.NoError(t, os.Mkdir(filepath.Dir(inside), 0o755))
+			require.NoError(t, os.WriteFile(secret, []byte("secret"), 0o600))
+			require.NoError(t, os.WriteFile(inside, []byte("secret"), 0o600))
+			require.NoError(t, os.Symlink(secret, filepath.Join(env.convertedDir, "link.mp4")))
+
+			request := func(method, route string, handle http.HandlerFunc) *httptest.ResponseRecorder {
+				req := httptest.NewRequest(method, route, nil)
+				req.URL.Path = route + tt.name
+				res := httptest.NewRecorder()
+				handle(res, req)
+				assert.NotContains(t, res.Body.String(), "secret")
+				return res
+			}
+
+			download := request(http.MethodGet, RouteDownload, env.handler.DownloadHandler)
+			assert.Equal(t, http.StatusBadRequest, download.Code)
+
+			deletion := request(http.MethodDelete, RouteDeleteFile, env.handler.DeleteFileHandler)
+			if tt.kind == notAName {
+				assert.Equal(t, http.StatusBadRequest, deletion.Code)
+				assert.Contains(t, deletion.Body.String(), "invalid filename")
+			} else {
+				assert.Equal(t, http.StatusBadRequest, deletion.Code)
+				assert.Contains(t, deletion.Body.String(), "Invalid file request")
+			}
+			for _, path := range []string{secret, inside, filepath.Join(env.convertedDir, "link.mp4")} {
+				_, err := os.Lstat(path)
+				assert.NoError(t, err)
+			}
+		})
+	}
+}
+
+func TestDownloadHandler_HeadAndRange(t *testing.T) {
+	tests := []struct {
+		name, method, file, rangeHeader string
+		wantCode                        int
+		wantType, wantLength, wantBody  string
+	}{
+		{"whole file", http.MethodGet, "a.mp4", "", http.StatusOK, "video/mp4", "10", "0123456789"},
+		{"mov", http.MethodGet, "a.MOV", "", http.StatusOK, "video/quicktime", "10", "0123456789"},
+		{"other file", http.MethodGet, "a.txt", "", http.StatusOK, "application/octet-stream", "10", "0123456789"},
+		{"headers only", http.MethodHead, "a.mp4", "", http.StatusOK, "video/mp4", "10", ""},
+		{"range", http.MethodGet, "a.mp4", "bytes=2-5", http.StatusPartialContent, "video/mp4", "4", "2345"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			env := newHandlerTestEnv(t)
+			require.NoError(t, os.WriteFile(filepath.Join(env.convertedDir, tt.file), []byte("0123456789"), 0o600))
+			req := httptest.NewRequest(tt.method, RouteDownload+tt.file, nil)
+			if tt.rangeHeader != "" {
+				req.Header.Set("Range", tt.rangeHeader)
+			}
+			res := httptest.NewRecorder()
+
+			env.handler.DownloadHandler(res, req)
+
+			assert.Equal(t, tt.wantCode, res.Code)
+			assert.Equal(t, tt.wantType, res.Header().Get("Content-Type"))
+			assert.Equal(t, tt.wantLength, res.Header().Get("Content-Length"))
+			assert.Equal(t, `attachment; filename="`+tt.file+`"`, res.Header().Get("Content-Disposition"))
+			assert.Equal(t, tt.wantBody, res.Body.String())
+		})
+	}
+
+	t.Run("missing file", func(t *testing.T) {
+		env := newHandlerTestEnv(t)
+		res := httptest.NewRecorder()
+		env.handler.DownloadHandler(res, httptest.NewRequest(http.MethodGet, RouteDownload+"missing.mp4", nil))
+		assert.Equal(t, http.StatusNotFound, res.Code)
 	})
 }

@@ -4,6 +4,7 @@ package config
 import (
 	"log"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -21,8 +22,8 @@ func New() models.Config {
 	maxFileSizeMB := parseIntEnv("MAX_FILE_SIZE_MB", constants.DefaultMaxFileSizeMB)
 	config.MaxFileSize = int64(maxFileSizeMB) * 1024 * 1024 // Convert MB to bytes
 
-	config.UploadsDir = getEnv("UPLOADS_DIR", constants.DefaultUploadsDir)
-	config.ConvertedDir = getEnv("CONVERTED_DIR", constants.DefaultConvertedDir)
+	config.UploadsDir = dirEnv("UPLOADS_DIR", constants.DefaultUploadsDir)
+	config.ConvertedDir = dirEnv("CONVERTED_DIR", constants.DefaultConvertedDir)
 
 	defaultWorkers := runtime.NumCPU()
 	workerCountStr := getEnv("WORKER_COUNT", strconv.Itoa(defaultWorkers)) // Get string for logging
@@ -69,6 +70,19 @@ func getEnv(key, fallback string) string {
 		return value
 	}
 	return fallback
+}
+
+// dirEnv retrieves the absolute path of a directory from an environment variable or a default.
+func dirEnv(key, fallback string) string {
+	dir := getEnv(key, fallback)
+	if dir == "" { // Not the working directory, whose old files would be cleaned up
+		log.Fatalf("FATAL: %s must not be empty.", key)
+	}
+	absolute, err := filepath.Abs(dir)
+	if err != nil {
+		log.Fatalf("FATAL: Cannot determine the absolute path of %s '%s': %v", key, dir, err)
+	}
+	return absolute
 }
 
 // parseIntEnv retrieves an integer environment variable or returns a default.

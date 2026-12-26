@@ -329,7 +329,7 @@ func TestFailedJobLeavesNoFiles(t *testing.T) {
 			t.Setenv("PATH", t.TempDir())
 		}, "Failed to start FFmpeg"},
 		{"ffmpeg fails", func(_ *testing.T, a *liveAPI) {
-			a.tools.replace("ffmpeg", `echo partial > "$last"; echo "bad input" >&2; exit 1`)
+			a.tools.replace("ffmpeg", `echo partial > "$last"; echo "[error] bad input" >&2; exit 1`)
 		}, "bad input"},
 		{"ffmpeg writes an empty file", func(_ *testing.T, a *liveAPI) {
 			a.tools.replace("ffmpeg", `: > "$last"`)
@@ -364,13 +364,13 @@ func TestFailedJobLeavesNoFiles(t *testing.T) {
 	}
 }
 
-// ffmpeg's last lines say what went wrong. A very long line before them must not hide them,
+// ffmpeg's last lines can say what went wrong. A very long line before them must not hide them,
 // stall ffmpeg, or end up in the status.
 func TestFailedConversion_ReportsEndOfFFmpegOutput(t *testing.T) {
 	live := startLiveAPI(t)
 	live.tools.replace("ffmpeg", `head -c 1000000 /dev/zero | tr '\0' x >&2
 echo >&2
-echo "the actual reason" >&2
+echo "[error] the actual reason" >&2
 exit 1`)
 
 	status := live.waitForEnd(live.upload())
