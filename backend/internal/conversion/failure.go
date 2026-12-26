@@ -18,6 +18,10 @@ var errorLine = regexp.MustCompile(`^(?:x265 |\[[^\]]+ @ [^\]]+\] )*\[(?:error|f
 // other slashes too, such as in "30000/1001".
 var absolutePath = regexp.MustCompile(`(^|[^\w.])/\S|[A-Za-z]:\\`)
 
+// numaError is what x265 writes for every thread of its pool where it cannot use NUMA, as in many
+// containers. That is harmless, and log-level does not hide it.
+const numaError = "unable to set thread affinity for NUMA node mask"
+
 // ffmpegErrors collects what ffmpeg says about a failure. The first error usually is the cause of
 // the others. But ffmpeg can continue after some errors, and then the last one says why it ended.
 type ffmpegErrors struct{ first, last string }
@@ -27,6 +31,9 @@ type ffmpegErrors struct{ first, last string }
 func (e *ffmpegErrors) add(line string) {
 	match := errorLine.FindStringSubmatch(line)
 	if match == nil || absolutePath.MatchString(match[1]) {
+		return
+	}
+	if strings.Contains(match[1], numaError) {
 		return
 	}
 	e.last = strings.TrimRight(match[1], ". ")
