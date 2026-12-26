@@ -458,5 +458,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const app = new App();
     window.addEventListener('beforeunload', () => {
         app.destroy();
+        // The Back button may show this page again as it was left, and nothing works any more then
+        window.addEventListener('pageshow', () => window.location.reload());
     });
 });
