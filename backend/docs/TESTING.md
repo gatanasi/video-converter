@@ -26,7 +26,7 @@ This document describes the comprehensive test suite for the video converter bac
 
 ### 2. Status Endpoint (`/api/conversion/status/{id}`)
 
-- Success path returns stored status payload
+- Returns the status of a running and of a finished conversion, including its `state`
 - Missing ID yields 404 via `Conversion not found`
 
 ### 3. File Management (`/api/files`, `/api/file/delete/{filename}`, `/download/{filename}`)
@@ -37,22 +37,27 @@ This document describes the comprehensive test suite for the video converter bac
 
 ### 4. Active Conversions (`/api/conversions/active`)
 
-- Success path returns queued and running jobs
+- Returns every conversion that has not ended (queued, downloading, running or finalizing), oldest first
 - Non-GET requests receive 405 responses
+- The event stream (`/api/conversions/stream`) starts with the same conversions. A client that reads too slowly gets merged progress but always sees how a conversion ended
 
 ### 5. Upload Convert (`/api/convert/upload`)
 
 - Multipart uploads stream to disk, ensure queueing to converter, enforce max size
 - Missing file field or unsupported format produces validation errors
+- With a full queue or during shutdown, responds 503 without reading the upload
 
 ### 6. Convert From Drive (`/api/convert/drive`)
 
 - Validates required fields and the file ID, and restricts target format to `mp4` or `mov`
 - Unknown quality names are logged, defaulting to safe presets
+- Responds 202 before the file is downloaded. A worker downloads it, and the conversion status reports a failure
+- With a full queue or during shutdown, responds 503
 
 ### 7. Abort Conversion (`/api/conversion/abort/{id}`)
 
-- Covers nonexistent jobs, already-complete conversions, and normal abort path
+- Covers nonexistent jobs (404) and conversions that have ended (409)
+- Aborts a conversion in every other state and checks that no file is left and the worker continues
 
 ### 8. Drive Video Listing (`/api/videos/drive`)
 
@@ -67,6 +72,8 @@ Tests point `Handler.Drive.BaseURL` at an `httptest` server (see `useFakeDrive`)
 
 ### 1. Table-Driven Pattern
 Tests cover both success and error cases for each endpoint.
+
+Tests of whole conversions (`job_lifecycle_test.go`) run a real worker with scripts in place of `ffprobe`, `ffmpeg` and `exiftool` (see `installFakeTools`). A script can be held to keep a conversion in one state.
 
 ### 2. Isolation
 Each test runs inside a fresh `t.TempDir()` with brand-new handler instances and no shared state.

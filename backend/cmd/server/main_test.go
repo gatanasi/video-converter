@@ -23,6 +23,7 @@ import (
 	"github.com/gatanasi/video-converter/internal/constants"
 	"github.com/gatanasi/video-converter/internal/conversion"
 	"github.com/gatanasi/video-converter/internal/models"
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -99,7 +100,7 @@ func startServer(t *testing.T, handler http.Handler) *testServer {
 	transport := &http.Transport{DialContext: func(context.Context, string, string) (net.Conn, error) {
 		return listener.dial()
 	}}
-	server := newServer(conf, handler)
+	server := newServer(handler)
 	served := make(chan struct{})
 	go func() {
 		defer close(served)
@@ -173,7 +174,7 @@ func TestServer_SlowDownloadIsNotCutOff(t *testing.T) {
 	})
 }
 
-// /api/convert/drive and /api/videos/drive wait for Google before they answer.
+// /api/videos/drive waits for Google before it answers.
 func TestServer_SlowHandlerCanStillAnswer(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		server := startServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -343,6 +344,30 @@ func TestShutdown_EndsEventStreamsPromptly(t *testing.T) {
 	})
 }
 
+func TestShutdown_TellsClientsThatTheirJobsFailed(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		server := startServer(t, nil)
+		body, contentType := uploadBody(t, 1<<10)
+		upload, err := server.client.Post("http://server"+api.RouteConvertUpload, contentType, body)
+		require.NoError(t, err)
+		require.Equal(t, http.StatusAccepted, upload.StatusCode)
+		_ = upload.Body.Close()
+		stream, err := server.client.Get("http://server" + api.RouteActiveConversionsStream)
+		require.NoError(t, err)
+		defer func() { _ = stream.Body.Close() }()
+		received := make(chan string)
+		go func() {
+			events, _ := io.ReadAll(stream.Body)
+			received <- string(events)
+		}()
+		synctest.Wait()
+
+		shutdown(server.appServer, server.converter)
+
+		assert.Contains(t, <-received, "the server is shutting down")
+	})
+}
+
 // A transfer that outlasts the timeout is cut off. It must not end the process with an error.
 func TestShutdown_TimeoutCutsOffRemainingTransfers(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
@@ -401,4 +426,44 @@ func TestShutdown_WaitsForHandlersThatWereCutOff(t *testing.T) {
 			})
 		})
 	}
+}
+
+// Starting the server twice must not remove the files that the first process is working on.
+func TestStart_RemovesLeftoversOnlyIfThePortIsFree(t *testing.T) {
+	conf := models.Config{UploadsDir: t.TempDir(), ConvertedDir: t.TempDir()}
+	upload := filepath.Join(conf.UploadsDir, conversion.InputFileName(uuid.NewString(), "clip.mov"))
+	require.NoError(t, os.WriteFile(upload, []byte("video"), 0o600))
+	converter := conversion.NewVideoConverter(1, conversion.NewStore())
+	t.Cleanup(converter.Stop)
+
+	other, err := net.Listen("tcp", ":0")
+	require.NoError(t, err)
+	defer func() { _ = other.Close() }()
+	_, conf.Port, err = net.SplitHostPort(other.Addr().String())
+	require.NoError(t, err)
+	_, err = start(conf, converter)
+	require.Error(t, err)
+	assert.FileExists(t, upload)
+
+	conf.Port = "0" // Any free port
+	listener, err := start(conf, converter)
+	require.NoError(t, err)
+	require.NoError(t, listener.Close())
+	assert.NoFileExists(t, upload)
+}
+
+// A job can wait in the queue for longer than converted files are kept.
+func TestCleanupFiles_KeepsOldUploads(t *testing.T) {
+	conf := models.Config{UploadsDir: t.TempDir(), ConvertedDir: t.TempDir()}
+	upload, converted := filepath.Join(conf.UploadsDir, "clip.mov"), filepath.Join(conf.ConvertedDir, "clip.mp4")
+	old := time.Now().Add(-2 * constants.FileMaxAge)
+	for _, path := range []string{upload, converted} {
+		require.NoError(t, os.WriteFile(path, []byte("video"), 0o600))
+		require.NoError(t, os.Chtimes(path, old, old))
+	}
+
+	cleanupFiles(conf)
+
+	assert.FileExists(t, upload)
+	assert.NoFileExists(t, converted)
 }

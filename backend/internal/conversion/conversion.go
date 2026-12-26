@@ -2,12 +2,12 @@
 package conversion
 
 import (
-	"bufio"
-	"context" // Import context package
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log"
 	"os"
 	"os/exec"
@@ -20,35 +20,22 @@ import (
 	"time"
 
 	"github.com/gatanasi/video-converter/internal/constants"
-	"github.com/gatanasi/video-converter/internal/models"
 	"github.com/gatanasi/video-converter/internal/utils"
 )
 
-// ErrStopped is returned by QueueJob once Stop has been called.
-var ErrStopped = errors.New("the conversion workers are stopped")
-
-// VideoConverter manages the conversion worker pool and queue.
+// VideoConverter runs the workers that process the jobs of a Store.
 type VideoConverter struct {
 	workersCount int
-	queue        chan models.ConversionJob
-	queueMutex   sync.Mutex // Keeps QueueJob from sending while Stop closes the queue
-	wg           sync.WaitGroup
 	store        *Store
-	outputPaths  sync.Map        // Output paths of the jobs that are converting now
-	ctx          context.Context // Cancelled by Stop
-	cancel       context.CancelFunc
+	wg           sync.WaitGroup
 	killDelay    time.Duration // How long an interrupted process may take to exit
 }
 
-// NewVideoConverter creates a new VideoConverter.
+// NewVideoConverter creates a converter without starting its workers.
 func NewVideoConverter(workerCount int, store *Store) *VideoConverter {
-	ctx, cancel := context.WithCancel(context.Background())
 	return &VideoConverter{
 		workersCount: workerCount,
-		queue:        make(chan models.ConversionJob, workerCount*2),
 		store:        store,
-		ctx:          ctx,
-		cancel:       cancel,
 		killDelay:    constants.ProcessKillDelay,
 	}
 }
@@ -62,71 +49,46 @@ func (c *VideoConverter) Start() {
 	log.Printf("Started %d conversion workers", c.workersCount)
 }
 
-// Context returns a context that Stop cancels, for work that prepares a job.
-func (c *VideoConverter) Context() context.Context {
-	return c.ctx
-}
-
-// Stop refuses new jobs, interrupts the running ones, fails the queued ones, and waits until
-// their files are removed. It must be called only once.
+// Stop refuses new jobs, fails the current ones, and waits until their files are removed.
 func (c *VideoConverter) Stop() {
-	c.queueMutex.Lock()
-	c.cancel()
-	close(c.queue)
-	c.queueMutex.Unlock()
-
+	for _, job := range c.store.stop("Conversion interrupted: the server is shutting down") {
+		removeFile(job.InputPath)
+	}
 	c.wg.Wait() // Wait for all worker goroutines to exit
 	log.Println("All conversion workers stopped")
 }
 
-// worker processes jobs from the queue until the queue is closed and empty.
+// Abort ends a job in whatever state it is. The worker that has the job removes its files. It
+// returns ErrNotFound or ErrEnded if there is nothing to abort.
+func (c *VideoConverter) Abort(id string) error {
+	job, wasQueued, err := c.store.abort(id)
+	if err != nil {
+		return err
+	}
+	log.Printf("INFO [job %s]: Aborted by user", id)
+	if wasQueued {
+		removeFile(job.InputPath)
+	}
+	return nil
+}
+
+// worker processes queued jobs until the store is stopped.
 func (c *VideoConverter) worker(id int) {
 	defer c.wg.Done()
 	log.Printf("Worker %d started", id)
-	for job := range c.queue {
-		if c.ctx.Err() == nil {
-			log.Printf("Worker %d: Processing job %s (File: %s)", id, job.ConversionID, filepath.Base(job.UploadedFilePath))
-			c.convertVideo(job)
-			log.Printf("Worker %d: Finished job %s", id, job.ConversionID)
+	for {
+		ctx, job, ok := c.store.next()
+		if !ok {
+			break
 		}
-		if c.ctx.Err() != nil {
-			c.discardJob(job)
-		}
+		log.Printf("Worker %d: Processing job %s (File: %s)", id, job.ID, filepath.Base(job.InputPath))
+		c.process(ctx, job)
+		log.Printf("Worker %d: Finished job %s", id, job.ID)
 	}
 	log.Printf("Worker %d stopped", id)
 }
 
-// discardJob fails a job that Stop interrupted or that never started, and removes its input.
-// It changes nothing for a job that had already finished.
-func (c *VideoConverter) discardJob(job models.ConversionJob) {
-	c.store.UpdateStatusWithError(job.ConversionID, "Conversion interrupted: the server is shutting down")
-	if err := os.Remove(job.UploadedFilePath); err != nil && !os.IsNotExist(err) {
-		log.Printf("WARN [job %s]: Failed to remove input file %s of interrupted job: %v", job.ConversionID, job.UploadedFilePath, err)
-	}
-}
-
-// QueueJob adds a job to the conversion queue. Returns an error if the queue is full, or
-// ErrStopped after Stop.
-func (c *VideoConverter) QueueJob(job models.ConversionJob) error {
-	c.queueMutex.Lock()
-	defer c.queueMutex.Unlock()
-	if c.ctx.Err() != nil {
-		return ErrStopped
-	}
-
-	select {
-	case c.queue <- job:
-		log.Printf("Job %s queued (File: %s)", job.ConversionID, filepath.Base(job.UploadedFilePath))
-		return nil
-	default:
-		// Non-blocking check if queue is full
-		err := fmt.Errorf("conversion queue is full, cannot accept job %s", job.ConversionID)
-		log.Printf("ERROR: Failed to queue job %s: %v", job.ConversionID, err)
-		return err
-	}
-}
-
-// mediaInfo is what convertVideo needs to know about an input file.
+// mediaInfo is what process needs to know about an input file.
 type mediaInfo struct {
 	DurationSeconds float64  // 0 when ffprobe reports no valid duration
 	AudioCodecs     []string // Codec name of each audio stream, in stream order
@@ -196,376 +158,226 @@ func selectAudioCodec(sourceCodecs []string) string {
 	return "copy"
 }
 
-// command prepares a process that gets stopSignal when Stop is called, and is killed if it
+// command prepares a process that gets stopSignal when ctx is cancelled, and is killed if it
 // has not exited after killDelay.
-func (c *VideoConverter) command(stopSignal os.Signal, name string, args ...string) *exec.Cmd {
-	cmd := exec.CommandContext(c.ctx, name, args...)
-	cmd.Cancel = func() error { return cmd.Process.Signal(stopSignal) }
+func (c *VideoConverter) command(ctx context.Context, stopSignal os.Signal, name string, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.Cancel = func() error {
+		if err := cmd.Process.Signal(stopSignal); err != nil {
+			return cmd.Process.Kill() // Windows has no other signals
+		}
+		return nil
+	}
 	cmd.WaitDelay = c.killDelay
 	return cmd
 }
 
-// claimOutputPath reserves path for one job until release is called. It reports false if a
-// file is already there or another running job holds the path. convertVideo needs this
-// before it starts: it edits and deletes whatever is at its output path, and ffmpeg exits 0
-// when it refuses to overwrite a file.
-func (c *VideoConverter) claimOutputPath(path string) (release func(), ok bool) {
-	if _, taken := c.outputPaths.LoadOrStore(path, struct{}{}); taken {
-		return nil, false
-	}
-	release = func() { c.outputPaths.Delete(path) }
-	if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
-		release()
-		return nil, false
-	}
-	return release, true
-}
+// process takes a job from the queue to a terminal state. ctx is cancelled when the job is
+// aborted or the converter stops. The store has then already ended the job, except when Stop
+// comes after the video is complete. Nothing of the job is left on disk when process returns,
+// except the published video.
+func (c *VideoConverter) process(ctx context.Context, job Job) {
+	defer removeFile(job.InputPath)
 
-// convertVideo performs the actual video conversion using FFmpeg.
-func (c *VideoConverter) convertVideo(job models.ConversionJob) {
-	status := job.Status // Use the status pointer from the job
-	inputPath := job.UploadedFilePath
-	outputPath := job.OutputFilePath
-	conversionID := job.ConversionID
+	if job.Download != nil {
+		if err := job.Download(ctx, job.InputPath); err != nil {
+			log.Printf("WARN [job %s]: Download ended early: %v", job.ID, err)
+			c.fail(job, "Failed to download file from Google Drive")
+			return
+		}
+		if !c.store.advance(job.ID, StateDownloading, StateRunning) {
+			return
+		}
+	}
 
-	// --- Probe Input ---
 	// Duration drives progress; audio codecs decide whether kept audio can be copied.
 	// On failure the zero mediaInfo means estimated progress and AAC re-encoding.
-	info, probeErr := probeMedia(c.ctx, inputPath)
-	if c.ctx.Err() != nil {
-		return // The worker discards the job
+	info, err := probeMedia(ctx, job.InputPath)
+	if ctx.Err() != nil {
+		return
 	}
-	if probeErr != nil {
-		log.Printf("WARN [job %s]: Could not probe input: %v. Progress estimation will be inaccurate and kept audio will be re-encoded to AAC.", conversionID, probeErr)
+	if err != nil {
+		log.Printf("WARN [job %s]: Could not probe input: %v. Progress estimation will be inaccurate and kept audio will be re-encoded to AAC.", job.ID, err)
 	} else {
-		log.Printf("Probed input for job %s: duration %.2fs, audio codecs %v", conversionID, info.DurationSeconds, info.AudioCodecs)
+		log.Printf("Probed input for job %s: duration %.2fs, audio codecs %v", job.ID, info.DurationSeconds, info.AudioCodecs)
 		if info.DurationSeconds == 0 {
-			log.Printf("WARN [job %s]: ffprobe reported no valid duration. Progress estimation will be inaccurate.", conversionID)
+			log.Printf("WARN [job %s]: ffprobe reported no valid duration. Progress estimation will be inaccurate.", job.ID)
 		}
 	}
-	status.DurationSeconds = info.DurationSeconds
-	// Update status in store immediately with duration info
-	c.store.SetStatus(conversionID, status)
-	// --- End Probe Input ---
 
-	// Ensure output directory exists
-	if err := os.MkdirAll(filepath.Dir(outputPath), 0755); err != nil {
-		errMsg := fmt.Sprintf("Failed to ensure output directory exists: %v", err)
-		log.Printf("ERROR [job %s]: %s", conversionID, errMsg)
-		c.store.UpdateStatusWithError(conversionID, errMsg)
+	workDir, err := makeWorkDir(job.ID, job.OutputPath)
+	if err != nil {
+		log.Printf("ERROR [job %s]: %v", job.ID, err)
+		c.fail(job, "Failed to create the output directory")
+		return
+	}
+	defer func() {
+		if err := os.RemoveAll(workDir); err != nil {
+			log.Printf("WARN [job %s]: Failed to remove %s: %v", job.ID, workDir, err)
+		}
+	}()
+
+	// publishFile guarantees that no file is replaced. This only avoids converting for nothing.
+	alreadyExists := fmt.Sprintf("Output file %s already exists", filepath.Base(job.OutputPath))
+	if _, err := os.Lstat(job.OutputPath); err == nil {
+		c.fail(job, alreadyExists)
 		return
 	}
 
-	releaseOutput, ok := c.claimOutputPath(outputPath)
-	if !ok {
-		errMsg := fmt.Sprintf("Output file %s already exists", filepath.Base(outputPath))
-		log.Printf("ERROR [job %s]: %s", conversionID, errMsg)
-		c.store.UpdateStatusWithError(conversionID, errMsg)
-		if removeErr := os.Remove(inputPath); removeErr != nil && !os.IsNotExist(removeErr) {
-			log.Printf("WARN [job %s]: Failed to remove input file %s: %v", conversionID, inputPath, removeErr)
-		}
+	tempPath := filepath.Join(workDir, filepath.Base(job.OutputPath))
+	if !c.runFFmpeg(ctx, job, info, tempPath) {
 		return
 	}
-	defer releaseOutput()
+	output, err := os.Stat(tempPath)
+	if err != nil {
+		log.Printf("ERROR [job %s]: %v", job.ID, err)
+		c.fail(job, "FFmpeg finished without an output file")
+		return
+	}
+	if output.Size() == 0 {
+		c.fail(job, "FFmpeg finished but output file is empty (0 bytes)")
+		return
+	}
 
+	if !c.store.advance(job.ID, StateRunning, StateFinalizing) {
+		return
+	}
+	c.copyMetadata(ctx, job, tempPath)
+
+	err = c.store.finish(job.ID, func() error { return publishFile(tempPath, job.OutputPath) })
+	switch {
+	case err == nil:
+		log.Printf("Conversion successful for job %s: %s -> %s (%s)", job.ID,
+			filepath.Base(job.InputPath), filepath.Base(job.OutputPath), utils.FormatBytesToMB(output.Size()))
+	case errors.Is(err, ErrEnded): // Aborted while finalizing
+	case errors.Is(err, fs.ErrExist):
+		c.fail(job, alreadyExists)
+	default:
+		log.Printf("ERROR [job %s]: %v", job.ID, err)
+		c.fail(job, "Failed to save the converted video")
+	}
+}
+
+// fail ends a job with an error message for the user. If the job has already ended, that is why
+// something failed, and fail does nothing.
+func (c *VideoConverter) fail(job Job, message string) {
+	if c.store.fail(job.ID, message) {
+		log.Printf("ERROR [job %s]: %s", job.ID, message)
+	}
+}
+
+// runFFmpeg converts the input of a job to outputPath. If it returns false, the job has ended.
+func (c *VideoConverter) runFFmpeg(ctx context.Context, job Job, info mediaInfo, outputPath string) bool {
+	args, err := ffmpegArgs(job, info, outputPath)
+	if err != nil {
+		c.fail(job, fmt.Sprintf("Failed to start FFmpeg: %v", err))
+		return false
+	}
+	log.Printf("Executing FFmpeg for job %s: ffmpeg %s", job.ID, strings.Join(args, " "))
+	cmd := c.command(ctx, syscall.SIGTERM, "ffmpeg", args...)
+
+	// With plain writers instead of pipes, Wait returns only after everything is read.
+	var errorTail tailWriter
+	cmd.Stdout = &lineWriter{handle: c.progressHandler(job.ID, info.DurationSeconds)}
+	cmd.Stderr = io.MultiWriter(&errorTail, &lineWriter{handle: func(line string) {
+		log.Printf("FFmpeg stderr [%s]: %s", job.ID, line)
+	}})
+
+	if err := cmd.Start(); err != nil {
+		c.fail(job, fmt.Sprintf("Failed to start FFmpeg: %v", err))
+		return false
+	}
+	if err := cmd.Wait(); err != nil {
+		c.fail(job, fmt.Sprintf("FFmpeg execution failed: %v: %s", err, errorTail.String()))
+		return false
+	}
+	return true
+}
+
+// ffmpegArgs returns the arguments that convert the input of a job to outputPath.
+func ffmpegArgs(job Job, info mediaInfo, outputPath string) ([]string, error) {
 	// Determine optimal thread count (can be adjusted)
-	threadCount := runtime.NumCPU() - constants.ThreadCountReserve
-	if threadCount < constants.MinThreadCount {
-		threadCount = constants.MinThreadCount
-	}
+	threadCount := max(runtime.NumCPU()-constants.ThreadCountReserve, constants.MinThreadCount)
 
-	// Build FFmpeg arguments
-	ffmpegArgs := []string{
+	args := []string{
 		"-n", "-nostdin", // Never overwrite a file or wait for an answer
-		"-i", inputPath,
+		"-i", job.InputPath,
 		"-threads", strconv.Itoa(threadCount),
 		"-progress", "pipe:1", // Send progress info to stdout
 		"-nostats",      // Suppress encoding stats on stderr
 		"-v", "warning", // Log level for FFmpeg messages on stderr
 	}
 
-	selectedPreset := job.VideoPreset
-	selectedCRF := job.VideoCRF
-	if selectedPreset == "" || selectedCRF <= 0 {
-		defaultQuality := ResolveQualitySetting(models.DefaultQualityName)
-		if selectedPreset == "" {
-			selectedPreset = defaultQuality.Preset
-		}
-		if selectedCRF <= 0 {
-			selectedCRF = defaultQuality.CRF
-		}
-	}
-
 	// Add video filters if requested
 	if job.ReverseVideo {
-		ffmpegArgs = append(ffmpegArgs, "-vf", "reverse")
+		args = append(args, "-vf", "reverse")
 	}
 
-	// Handle audio options
-	if job.RemoveSound {
-		ffmpegArgs = append(ffmpegArgs, "-an") // No audio
-	} else {
-		if job.ReverseVideo {
-			// Reverse audio to match video. Filtering forces a re-encode, and the MP4/MOV muxers default to AAC.
-			ffmpegArgs = append(ffmpegArgs, "-af", "areverse")
-		} else {
-			// Default: copy audio if Apple players can decode it, otherwise re-encode to AAC
-			ffmpegArgs = append(ffmpegArgs, "-c:a", selectAudioCodec(info.AudioCodecs))
-		}
+	switch {
+	case job.RemoveSound:
+		args = append(args, "-an") // No audio
+	case job.ReverseVideo:
+		// Reverse audio to match video. Filtering forces a re-encode, and the MP4/MOV muxers default to AAC.
+		args = append(args, "-af", "areverse")
+	default:
+		// Copy audio if Apple players can decode it, otherwise re-encode to AAC
+		args = append(args, "-c:a", selectAudioCodec(info.AudioCodecs))
 	}
 
 	// Add format-specific arguments (consider making these configurable)
 	switch job.TargetFormat {
 	case "mov", "mp4":
-		ffmpegArgs = append(ffmpegArgs,
+		args = append(args,
 			"-tag:v", "hvc1",
 			"-c:v", "libx265",
-			"-preset", selectedPreset,
-			"-crf", strconv.Itoa(selectedCRF),
+			"-preset", job.Quality.Preset,
+			"-crf", strconv.Itoa(job.Quality.CRF),
 			"-movflags", "+faststart",
 		)
 	default:
-		errMsg := fmt.Sprintf("Unsupported target format '%s'", job.TargetFormat)
-		log.Printf("ERROR [job %s]: %s", conversionID, errMsg)
-		c.store.UpdateStatusWithError(conversionID, errMsg)
-		return
+		return nil, fmt.Errorf("unsupported target format %q", job.TargetFormat)
 	}
 
-	ffmpegArgs = append(ffmpegArgs, outputPath)
+	return append(args, outputPath), nil
+}
 
-	log.Printf("Executing FFmpeg for job %s: ffmpeg %s", conversionID, strings.Join(ffmpegArgs, " "))
-	cmd := c.command(syscall.SIGTERM, "ffmpeg", ffmpegArgs...)
-
-	// Register command for potential abort
-	c.store.RegisterActiveCmd(conversionID, cmd)
-	defer c.store.UnregisterActiveCmd(conversionID)
-
-	stderrPipe, err := cmd.StderrPipe()
-	if err != nil {
-		errMsg := fmt.Sprintf("Failed to create stderr pipe: %v", err)
-		log.Printf("ERROR [job %s]: %s", conversionID, errMsg)
-		c.store.UpdateStatusWithError(conversionID, errMsg)
+// copyMetadata copies the metadata of a job's input to the converted video at path. The video
+// is usable without it, so a failure is only logged.
+func (c *VideoConverter) copyMetadata(ctx context.Context, job Job, path string) {
+	log.Printf("Attempting metadata copy for job %s using exiftool...", job.ID)
+	// -overwrite_original modifies the output file directly
+	// -preserve keeps the filesystem timestamp
+	// exiftool removes its temporary file on SIGINT, but not on SIGTERM.
+	cmd := c.command(ctx, syscall.SIGINT, "exiftool", "-tagsFromFile", job.InputPath, "-preserve", "-overwrite_original", path)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		log.Printf("WARN [job %s]: exiftool failed to copy metadata: %v. Output: %s", job.ID, err, out)
 		return
 	}
-	stdoutPipe, err := cmd.StdoutPipe() // For progress
-	if err != nil {
-		errMsg := fmt.Sprintf("Failed to create stdout pipe: %v", err)
-		log.Printf("ERROR [job %s]: %s", conversionID, errMsg)
-		c.store.UpdateStatusWithError(conversionID, errMsg)
-		return
-	}
+	log.Printf("Successfully copied metadata for job %s", job.ID)
+}
 
-	if err := cmd.Start(); err != nil {
-		errMsg := fmt.Sprintf("Failed to start FFmpeg: %v", err)
-		log.Printf("ERROR [job %s]: %s", conversionID, errMsg)
-		c.store.UpdateStatusWithError(conversionID, errMsg)
-		return
-	}
+// progressHandler returns a function that reads the lines of ffmpeg's "-progress" output and
+// updates the progress of a job. Without a duration, the progress only shows that ffmpeg is
+// still working.
+func (c *VideoConverter) progressHandler(id string, durationSeconds float64) func(line string) {
+	var estimate float64
+	var lastEstimate time.Time
 
-	// Read stderr and stdout concurrently
-	var wg sync.WaitGroup
-	var ffmpegErrOutput strings.Builder
-	wg.Add(2)
-
-	// Goroutine to read stderr (FFmpeg logs/errors)
-	go func() {
-		defer wg.Done()
-		scanner := bufio.NewScanner(stderrPipe)
-		for scanner.Scan() {
-			line := scanner.Text()
-			// Log FFmpeg output for debugging
-			log.Printf("FFmpeg stderr [%s]: %s", conversionID, line)
-			ffmpegErrOutput.WriteString(line + "\n") // Capture for error reporting
-		}
-	}()
-
-	// Goroutine to read stdout (FFmpeg progress)
-	go func() {
-		defer wg.Done()
-		// Pass the original status pointer, which includes the duration if found.
-		// processFFmpegProgress needs a pointer to potentially read DurationSeconds.
-		c.processFFmpegProgress(stdoutPipe, conversionID, status)
-	}()
-
-	// Wait for FFmpeg command to complete
-	err = cmd.Wait()
-
-	// Wait for stderr/stdout reading goroutines to finish
-	wg.Wait()
-
-	// Check FFmpeg exit code *after* reading pipes
-	if err != nil {
-		if c.ctx.Err() != nil {
-			// Stop interrupted FFmpeg, so the output is incomplete. The worker discards the job.
-			if removeErr := os.Remove(outputPath); removeErr != nil && !os.IsNotExist(removeErr) {
-				log.Printf("WARN [job %s]: Failed to remove output file %s of interrupted job: %v", conversionID, outputPath, removeErr)
-			}
+	return func(line string) {
+		key, value, _ := strings.Cut(strings.TrimSpace(line), "=")
+		if key != "out_time_us" {
 			return
 		}
 
-		// Fetch status *once* after command completion to check for abort/errors
-		currentStatus, exists := c.store.GetStatus(conversionID)
-		if !exists {
-			// This is unexpected if the command ran, log a warning.
-			// The job might have been deleted concurrently?
-			log.Printf("WARN [job %s]: Status not found after FFmpeg command finished.", conversionID)
-			// Attempt cleanup anyway, assuming an error occurred.
-			if removeErr := os.Remove(outputPath); removeErr != nil && !os.IsNotExist(removeErr) {
-				log.Printf("WARN [job %s]: Failed to remove potentially incomplete output file %s after status missing: %v", conversionID, outputPath, removeErr)
+		if durationSeconds > 0 {
+			// ffmpeg writes "N/A" until it has encoded the first frame
+			if outTimeUs, err := strconv.ParseFloat(strings.TrimSpace(value), 64); err == nil && outTimeUs >= 0 {
+				c.store.setProgress(id, outTimeUs/1_000_000/durationSeconds*100)
 			}
-			if removeErr := os.Remove(inputPath); removeErr != nil && !os.IsNotExist(removeErr) {
-				log.Printf("WARN [job %s]: Failed to remove input file %s after status missing: %v", conversionID, inputPath, removeErr)
-			}
-			return // Cannot proceed without status
+		} else if time.Since(lastEstimate) > constants.ProgressUpdateThrottle {
+			estimate += constants.ProgressIncrementStep
+			lastEstimate = time.Now()
+			c.store.setProgress(id, estimate)
 		}
-
-		// Check if the error is due to the process being killed (aborted)
-		isAbortError := currentStatus.Error == "Conversion aborted by user"
-		// Check if the FFmpeg error itself indicates a kill signal (less reliable)
-		isKilledError := strings.Contains(err.Error(), "signal: killed") || strings.Contains(err.Error(), "exit status -1") // OS-dependent
-
-		if !isAbortError && !isKilledError {
-			// Genuine FFmpeg execution error
-			errMsg := fmt.Sprintf("FFmpeg execution failed: %v", err)
-			log.Printf("ERROR [job %s]: %s\nFFmpeg Output:\n%s", conversionID, errMsg, ffmpegErrOutput.String())
-			// Update status only if it wasn't already marked by abort
-			if currentStatus.Error == "" { // Avoid overwriting specific abort message
-				c.store.UpdateStatusWithError(conversionID, errMsg+": "+ffmpegErrOutput.String())
-			}
-		} else if !isAbortError {
-			// If it was killed but not via our specific abort message, log it.
-			// The status might have already been set by the abort handler, or we set a generic one now.
-			log.Printf("WARN [job %s]: FFmpeg process killed unexpectedly: %v", conversionID, err)
-			if currentStatus.Error == "" { // Avoid overwriting specific abort message
-				c.store.UpdateStatusWithError(conversionID, "Conversion process terminated unexpectedly")
-			}
-		}
-		// Cleanup potentially incomplete output file if error occurred (and not aborted cleanly)
-		// We check isAbortError based on the status we fetched.
-		if !isAbortError {
-			if removeErr := os.Remove(outputPath); removeErr != nil && !os.IsNotExist(removeErr) {
-				log.Printf("WARN [job %s]: Failed to remove incomplete output file %s: %v", conversionID, outputPath, removeErr)
-			}
-		}
-		// Input file cleanup happens regardless of error type if conversion failed/aborted
-		if removeErr := os.Remove(inputPath); removeErr != nil && !os.IsNotExist(removeErr) {
-			log.Printf("WARN [job %s]: Failed to remove input file %s after error/abort: %v", conversionID, inputPath, removeErr)
-		}
-		return
-	}
-
-	// Verify output file exists and is not empty
-	outputInfo, statErr := os.Stat(outputPath)
-	if statErr != nil {
-		errMsg := fmt.Sprintf("FFmpeg finished but output file error: %v", statErr)
-		log.Printf("ERROR [job %s]: %s", conversionID, errMsg)
-		c.store.UpdateStatusWithError(conversionID, errMsg)
-		if removeErr := os.Remove(inputPath); removeErr != nil && !os.IsNotExist(removeErr) {
-			log.Printf("WARN [job %s]: Failed to remove input file %s after output file error: %v", conversionID, inputPath, removeErr)
-		}
-		return
-	}
-	if outputInfo.Size() == 0 {
-		errMsg := "FFmpeg finished but output file is empty (0 bytes)"
-		log.Printf("ERROR [job %s]: %s", conversionID, errMsg)
-		c.store.UpdateStatusWithError(conversionID, errMsg)
-		if removeErr := os.Remove(outputPath); removeErr != nil && !os.IsNotExist(removeErr) { // Clean up empty output
-			log.Printf("WARN [job %s]: Failed to remove empty output file %s: %v", conversionID, outputPath, removeErr)
-		}
-		if removeErr := os.Remove(inputPath); removeErr != nil && !os.IsNotExist(removeErr) { // Clean up input
-			log.Printf("WARN [job %s]: Failed to remove input file %s after empty output: %v", conversionID, inputPath, removeErr)
-		}
-		return
-	}
-
-	// Attempt to copy metadata using exiftool (optional, log warning on failure)
-	log.Printf("Attempting metadata copy for job %s using exiftool...", conversionID)
-	// -overwrite_original modifies the output file directly
-	// -preserve keeps original file modification time if possible
-	// -P preserves filesystem timestamp
-	// The video itself is finished here, so if Stop interrupts exiftool the job still succeeds.
-	// exiftool removes its temporary file on SIGINT, but not on SIGTERM.
-	exifCmd := c.command(syscall.SIGINT, "exiftool", "-tagsFromFile", inputPath, "-preserve", "-overwrite_original", outputPath)
-	exifOutput, exifErr := exifCmd.CombinedOutput()
-	if exifErr != nil {
-		// Log warning, don't fail the conversion
-		log.Printf("Warning [job %s]: exiftool failed to copy metadata: %v. Output: %s", conversionID, exifErr, string(exifOutput))
-	} else {
-		log.Printf("Successfully copied metadata for job %s", conversionID)
-	}
-
-	// Mark as complete
-	c.store.UpdateStatusOnSuccess(conversionID)
-	log.Printf("Conversion successful for job %s: %s -> %s (%s)",
-		conversionID, filepath.Base(inputPath), filepath.Base(outputPath), utils.FormatBytesToMB(outputInfo.Size()))
-
-	// Clean up the original downloaded file *after* successful conversion and metadata copy
-	err = os.Remove(inputPath)
-	if err != nil {
-		log.Printf("Warning [job %s]: Failed to remove original downloaded file %s: %v", conversionID, inputPath, err)
-	} else {
-		log.Printf("Removed original downloaded file for job %s: %s", conversionID, inputPath)
-	}
-}
-
-// processFFmpegProgress parses FFmpeg progress output from stdout.
-// It now uses the duration stored in the status for more accurate calculation.
-func (c *VideoConverter) processFFmpegProgress(stdout io.ReadCloser, conversionID string, status *models.ConversionStatus) {
-	defer func() {
-		if err := stdout.Close(); err != nil {
-			log.Printf("WARN [job %s]: Error closing FFmpeg stdout pipe: %v", conversionID, err)
-		}
-	}()
-	scanner := bufio.NewScanner(stdout)
-	var lastProgressUpdate time.Time
-	// Check duration directly from the passed status pointer
-	hasDuration := status != nil && status.DurationSeconds > 0
-
-	for scanner.Scan() {
-		line := scanner.Text()
-		parts := strings.SplitN(strings.TrimSpace(line), "=", 2)
-		if len(parts) != 2 {
-			continue
-		}
-		key := strings.TrimSpace(parts[0])
-		value := strings.TrimSpace(parts[1])
-
-		if hasDuration && key == "out_time_us" {
-			outTimeUs, err := strconv.ParseFloat(value, 64)
-			// Ensure status pointer is not nil before accessing DurationSeconds
-			if err == nil && outTimeUs >= 0 && status != nil {
-				outTimeSec := outTimeUs / 1_000_000.0
-				progress := (outTimeSec / status.DurationSeconds) * 100.0
-				// Update progress using the calculated percentage
-				c.store.SetProgressPercentage(conversionID, progress)
-				lastProgressUpdate = time.Now() // Update timestamp even for accurate progress
-			}
-		} else if !hasDuration && (key == "out_time_us" || key == "frame") {
-			// Fallback: Increment progress periodically if duration is unknown
-			if time.Since(lastProgressUpdate) > constants.ProgressUpdateThrottle {
-				// Fetch current progress to increment it
-				// Handle the 'exists' boolean correctly
-				currentStatus, exists := c.store.GetStatus(conversionID)
-				if exists {
-					newProgress := currentStatus.Progress + constants.ProgressIncrementStep // Simple increment
-					c.store.SetProgressPercentage(conversionID, newProgress)
-					lastProgressUpdate = time.Now() // Corrected typo: Now() instead of now()
-				} else {
-					// Log if status is unexpectedly missing during fallback progress update
-					log.Printf("WARN [job %s]: Status not found during fallback progress update.", conversionID)
-					// Optionally break or return if this indicates a problem
-				}
-			}
-		} else if key == "progress" && value == "end" {
-			log.Printf("FFmpeg progress stream ended for job %s", conversionID)
-			// Optionally set progress to 99% here if using duration,
-			// but UpdateStatusOnSuccess handles the final 100%
-			// c.store.SetProgressPercentage(conversionID, 99.0)
-			return // Stop processing progress stream
-		}
-	}
-
-	if err := scanner.Err(); err != nil && err != io.EOF {
-		log.Printf("Error reading FFmpeg progress for job %s: %v", conversionID, err)
 	}
 }

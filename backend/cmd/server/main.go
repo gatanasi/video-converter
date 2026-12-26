@@ -41,14 +41,18 @@ func main() {
 	store := conversion.NewStore()
 
 	converter := conversion.NewVideoConverter(conf.WorkerCount, store)
-	converter.Start()
 
 	handler := api.NewHandler(conf, converter, store)
 
 	mux := http.NewServeMux()
 	handler.SetupRoutes(mux)
 
-	server := newServer(conf, mux)
+	server := newServer(mux)
+
+	listener, err := start(conf, converter)
+	if err != nil {
+		log.Fatalf("Error starting server: %v", err)
+	}
 
 	go setupFileCleanup(conf)
 
@@ -62,7 +66,7 @@ func main() {
 		fmt.Printf("Using %d conversion workers.\n", conf.WorkerCount)
 		fmt.Println("Allowed Origins:", conf.AllowedOrigins)
 		fmt.Println("Make sure FFmpeg and exiftool are installed and accessible in your PATH.")
-		if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+		if err := server.Serve(listener); err != nil && err != http.ErrServerClosed {
 			log.Fatalf("Error starting server: %v", err)
 		}
 	}()
@@ -72,6 +76,19 @@ func main() {
 	fmt.Println("Server shutting down...")
 	shutdown(server, converter)
 	fmt.Println("Server stopped")
+}
+
+// start takes the port, removes what an earlier process left behind, and starts the workers.
+func start(conf models.Config, converter *conversion.VideoConverter) (net.Listener, error) {
+	// Listen first. If this server is already running, starting it again has to fail here,
+	// before it removes the files that the other process is working on.
+	listener, err := net.Listen("tcp", ":"+conf.Port)
+	if err != nil {
+		return nil, err
+	}
+	conversion.RemoveLeftovers(conf.UploadsDir, conf.ConvertedDir)
+	converter.Start()
+	return listener, nil
 }
 
 // shutdown ends all jobs, then all connections. Jobs come first so that their files are
@@ -106,14 +123,13 @@ type appServer struct {
 
 // newServer creates the HTTP server for handler. It sets no ReadTimeout or WriteTimeout,
 // because those cover a whole transfer; middleware.Deadlines limits stalled clients instead.
-func newServer(conf models.Config, handler http.Handler) *appServer {
+func newServer(handler http.Handler) *appServer {
 	// Shutdown waits for open requests, and an event stream ends only when its request
 	// context does.
 	ctx, cancel := context.WithCancel(context.Background())
 	handler = middleware.Deadlines(api.RouteConvertUpload, middleware.CORS(handler))
 	server := &appServer{}
 	server.Server = &http.Server{
-		Addr: ":" + conf.Port,
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			server.requests.Add(1)
 			defer server.requests.Add(-1)
@@ -147,18 +163,13 @@ func setupFileCleanup(conf models.Config) {
 	})
 }
 
-// cleanupFiles removes old files from configured directories.
+// cleanupFiles removes old converted files. Uploads are not removed by age: each job removes its
+// own input when it ends, and a job may wait in the queue for longer than FileMaxAge.
 func cleanupFiles(conf models.Config) {
-	maxAge := constants.FileMaxAge
 	log.Println("Running cleanup for old files...")
 
-	uploadsRemoved := filestore.CleanupOldFiles(conf.UploadsDir, maxAge)
-	convertedRemoved := filestore.CleanupOldFiles(conf.ConvertedDir, maxAge)
-
-	totalRemoved := uploadsRemoved + convertedRemoved
-	if totalRemoved > 0 {
-		log.Printf("File cleanup finished. Removed %d total old files (%d uploaded, %d converted).",
-			totalRemoved, uploadsRemoved, convertedRemoved)
+	if removed := filestore.CleanupOldFiles(conf.ConvertedDir, constants.FileMaxAge); removed > 0 {
+		log.Printf("File cleanup finished. Removed %d old files.", removed)
 	} else {
 		log.Println("File cleanup finished. No old files needed removal.")
 	}

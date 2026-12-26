@@ -64,19 +64,35 @@ const (
 const (
 	// SSEHeartbeatInterval is the interval between SSE heartbeat messages
 	SSEHeartbeatInterval = 30 * time.Second
-
-	// SSESubscriberBufferSize is the buffer size for SSE event channels
-	SSESubscriberBufferSize = 16
 )
 
 // Video Conversion Configuration
 const (
+	// MaxQueuedJobs is how many jobs may wait for a worker, including uploads that are still
+	// arriving. A user can select a whole Google Drive folder at once.
+	MaxQueuedJobs = 1000
+
+	// MaxQueuedUploads is how many of these jobs may be uploads. Each of them holds up to
+	// MAX_FILE_SIZE_MB of disk space while it waits, unlike a video on Google Drive.
+	MaxQueuedUploads = 10
+
+	// EndedJobRetention is how long the status of a job can still be read after the job has
+	// ended. A browser that lost its connection needs it to find out what happened.
+	EndedJobRetention = time.Hour
+
 	// FFprobeTimeout is the timeout for ffprobe operations
 	FFprobeTimeout = 15 * time.Second
 
-	// ProcessKillDelay is how long ffmpeg or exiftool may take to exit during shutdown
-	// before it is killed
+	// ProcessKillDelay is how long an interrupted ffmpeg or exiftool may take to exit before
+	// it is killed
 	ProcessKillDelay = 5 * time.Second
+
+	// FFmpegErrorTailSize is how many bytes of ffmpeg's error output are kept. The cause of a
+	// failure is at the end.
+	FFmpegErrorTailSize = 4 * 1024
+
+	// MaxOutputLineLength is how much of one line of ffmpeg's output is processed
+	MaxOutputLineLength = 4 * 1024
 
 	// MinThreadCount is the minimum number of threads for FFmpeg
 	MinThreadCount = 1
@@ -110,6 +126,9 @@ const (
 const (
 	// DirectoryPermissions is the default permission mode for created directories
 	DirectoryPermissions os.FileMode = 0755
+
+	// TempDirName is the directory in the converted directory that holds unfinished videos
+	TempDirName = ".tmp"
 
 	// MaxFilenameLength is the maximum length for sanitized filenames
 	MaxFilenameLength = 100
