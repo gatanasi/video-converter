@@ -339,12 +339,13 @@ func (h *Handler) sendQueueError(w http.ResponseWriter, err error) {
 	h.sendErrorResponse(w, errMsg, http.StatusServiceUnavailable)
 }
 
-// closeIfTooLarge must be called before the answer to a request that failed with err. If the
-// body was over a size limit, it makes net/http answer at once and then close the connection.
-// Otherwise net/http first waits for the rest of the body, which the client may never send.
+// closeIfTooLarge must be called before the answer to a request that failed with err. If the body
+// or the video in it was over a size limit, it makes net/http answer at once and then close the
+// connection. Otherwise net/http first waits for the rest of the body, which the client may never
+// send.
 func closeIfTooLarge(w http.ResponseWriter, err error) {
 	var bodyTooLarge *http.MaxBytesError
-	if errors.As(err, &bodyTooLarge) {
+	if errors.As(err, &bodyTooLarge) || errors.Is(err, filestore.ErrTooLarge) {
 		w.Header().Set("Connection", "close")
 	}
 }

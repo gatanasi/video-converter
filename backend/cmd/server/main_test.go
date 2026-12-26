@@ -266,12 +266,14 @@ func TestServer_DisconnectsStalledClients(t *testing.T) {
 // A client that has sent too much and then waits gets its answer now, not when a deadline ends.
 func TestServer_RefusesOversizedBodyAtOnce(t *testing.T) {
 	upload, uploadType := uploadBody(t, maxFileSize+constants.UploadSizeBuffer)
+	video, videoType := uploadBody(t, maxFileSize+1)
 
 	tests := []struct {
 		name, route, contentType, body string
 		status                         int
 	}{
 		{"Upload", api.RouteConvertUpload, uploadType, upload.String(), http.StatusRequestEntityTooLarge},
+		{"Video", api.RouteConvertUpload, videoType, video.String(), http.StatusRequestEntityTooLarge},
 		{"JSON", api.RouteConvertFromDrive, "application/json",
 			strings.Repeat(" ", constants.MaxJSONRequestSize+1), http.StatusBadRequest},
 	}
