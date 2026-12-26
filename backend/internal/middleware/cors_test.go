@@ -133,12 +133,17 @@ func TestCORS_Preflight(t *testing.T) {
 		{"allowed origin", []string{allowed}, allowed, http.StatusOK, allowed},
 		{"wildcard", []string{"*"}, allowed, http.StatusOK, "*"},
 		{"refused origin", []string{allowed}, "https://evil.example", http.StatusForbidden, ""},
+		{"own page", []string{allowed}, "https://converter.example.com", http.StatusOK, ""},
+		{"no origin", []string{"*"}, "", http.StatusForbidden, "*"},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			res, handled := serveCORS(tt.allowedOrigins, http.MethodOptions, "converter.example.com",
-				map[string]string{"Origin": tt.origin, "Access-Control-Request-Method": http.MethodDelete})
+			headers := map[string]string{"Access-Control-Request-Method": http.MethodDelete}
+			if tt.origin != "" {
+				headers["Origin"] = tt.origin
+			}
+			res, handled := serveCORS(tt.allowedOrigins, http.MethodOptions, "converter.example.com", headers)
 
 			assert.False(t, handled, "a preflight request must not reach the handler")
 			assert.Equal(t, tt.wantCode, res.Code)
