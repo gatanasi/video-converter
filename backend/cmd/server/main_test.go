@@ -263,50 +263,88 @@ func TestServer_DisconnectsStalledClients(t *testing.T) {
 	})
 }
 
-// A client that has sent too much and then waits gets its answer now, not when a deadline ends.
-func TestServer_RefusesOversizedBodyAtOnce(t *testing.T) {
-	upload, uploadType := uploadBody(t, maxFileSize+constants.UploadSizeBuffer)
+// The server often refuses a request while the client is still sending it. The answer must not wait
+// for the rest, and must still arrive.
+func TestServer_AnswersBeforeTheBodyEnds(t *testing.T) {
 	video, videoType := uploadBody(t, maxFileSize+1)
+	form, formType := uploadBody(t, maxFileSize+constants.UploadSizeBuffer)
+	formWithoutVideo := strings.Replace(form.String(), "videoFile", "unknown", 1) // Only the limit of the whole form applies
 
 	tests := []struct {
 		name, route, contentType, body string
 		status                         int
 	}{
-		{"Upload", api.RouteConvertUpload, uploadType, upload.String(), http.StatusRequestEntityTooLarge},
-		{"Video", api.RouteConvertUpload, videoType, video.String(), http.StatusRequestEntityTooLarge},
+		{"video", api.RouteConvertUpload, videoType, video.String(), http.StatusRequestEntityTooLarge},
+		{"form", api.RouteConvertUpload, formType, formWithoutVideo, http.StatusRequestEntityTooLarge},
 		{"JSON", api.RouteConvertFromDrive, "application/json",
 			strings.Repeat(" ", constants.MaxJSONRequestSize+1), http.StatusBadRequest},
+		{"unread body", api.RouteListFiles, "text/plain", "x", http.StatusMethodNotAllowed},
+	}
+
+	// In both cases, the end of the body never arrives
+	framings := []struct {
+		name    string
+		headers func(size int) string
+	}{
+		{"chunked", func(size int) string {
+			return fmt.Sprintf("Transfer-Encoding: chunked\r\n\r\n%x\r\n", size)
+		}},
+		{"as nginx sends it", func(size int) string {
+			return fmt.Sprintf("Connection: close\r\nContent-Length: %d\r\n\r\n", size+1)
+		}},
 	}
 
 	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				server := startServer(t, nil)
-				conn, err := server.listener.dial()
-				require.NoError(t, err)
-				sent := make(chan struct{})
-				defer func() {
-					_ = conn.Close()
-					<-sent
-				}()
+		for _, framing := range framings {
+			t.Run(tt.name+" "+framing.name, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					server := startServer(t, nil)
+					conn, err := server.listener.dial()
+					require.NoError(t, err)
+					sent := make(chan struct{})
+					defer func() {
+						_ = conn.Close()
+						<-sent
+					}()
 
-				start := time.Now()
-				go func() {
-					defer close(sent)
-					// The chunk that would end the body is missing
-					_, _ = fmt.Fprintf(conn, "POST %s HTTP/1.1\r\nHost: server\r\nContent-Type: %s\r\n"+
-						"Transfer-Encoding: chunked\r\n\r\n%x\r\n%s\r\n", tt.route, tt.contentType, len(tt.body), tt.body)
-				}()
-				res, err := http.ReadResponse(bufio.NewReader(conn), nil)
-				require.NoError(t, err)
-				defer func() { _ = res.Body.Close() }()
+					start := time.Now()
+					go func() {
+						defer close(sent)
+						_, _ = fmt.Fprintf(conn, "POST %s HTTP/1.1\r\nHost: server\r\nContent-Type: %s\r\n%s%s",
+							tt.route, tt.contentType, framing.headers(len(tt.body)), tt.body)
+					}()
+					answer := bufio.NewReader(conn)
+					res, err := http.ReadResponse(answer, nil)
+					require.NoError(t, err)
+					defer func() { _ = res.Body.Close() }()
 
-				assert.Equal(t, tt.status, res.StatusCode)
-				assert.True(t, res.Close, "the answer has no Connection: close")
-				assert.Zero(t, time.Since(start))
+					assert.Equal(t, tt.status, res.StatusCode)
+					assert.True(t, res.Close, "the answer has no Connection: close")
+					_, err = io.Copy(io.Discard, res.Body)
+					require.NoError(t, err)
+					assert.Zero(t, time.Since(start))
+
+					// If the server closed at once, a client that still sends could lose the answer
+					_, err = answer.ReadByte()
+					assert.ErrorIs(t, err, io.EOF)
+					assert.NotZero(t, time.Since(start), "the connection was closed at once")
+				})
 			})
-		})
+		}
 	}
+}
+
+func TestServer_KeepsConnectionAfterTheBodyEnds(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		server := startServer(t, nil)
+
+		res, err := server.client.Post("http://server"+api.RouteConvertFromDrive, "application/json", strings.NewReader("{}"))
+		require.NoError(t, err)
+		defer func() { _ = res.Body.Close() }()
+
+		assert.Equal(t, http.StatusBadRequest, res.StatusCode)
+		assert.False(t, res.Close, "a refusal closed the connection of a client that had sent everything")
+	})
 }
 
 func TestServer_EventStreamStaysOpen(t *testing.T) {
