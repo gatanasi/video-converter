@@ -55,6 +55,12 @@ func TestPublishFile(t *testing.T) {
 			assertFileContent(t, "new", path)
 			assertFileContent(t, "newer", temp+"2")
 
+			// A symlink is in the way too, even if it leads nowhere
+			link := filepath.Join(dir, "link.mp4")
+			require.NoError(t, os.Symlink("gone.mp4", link))
+			assert.ErrorIs(t, publish(temp+"2", link), fs.ErrExist)
+			assertFileContent(t, "newer", temp+"2")
+
 			assert.Error(t, publish(filepath.Join(dir, "missing"), filepath.Join(dir, "other.mp4")))
 			assert.NoFileExists(t, filepath.Join(dir, "other.mp4"))
 		})
@@ -115,7 +121,8 @@ func TestRemoveLeftovers(t *testing.T) {
 	write(filepath.Join(uploads, InputFileName(id, "clip.mov")))
 	write(filepath.Join(uploads, "holiday.mov"))
 	write(filepath.Join(uploads, "0123456789-0123456789-0123456789-01234-clip.mov"))
-	write(filepath.Join(uploads, id, "clip.mov"))
+	link := InputFileName(id, "link.mov") // Jobs only create regular files
+	require.NoError(t, os.Symlink("holiday.mov", filepath.Join(uploads, link)))
 	workDir, err := makeWorkDir(id, filepath.Join(converted, "clip.mp4"))
 	require.NoError(t, err)
 	write(filepath.Join(workDir, "clip.mp4"))
@@ -127,7 +134,7 @@ func TestRemoveLeftovers(t *testing.T) {
 	assert.ElementsMatch(t, []string{
 		"holiday.mov",
 		"0123456789-0123456789-0123456789-01234-clip.mov",
-		filepath.Join(id, "clip.mov"),
+		link,
 	}, filesUnder(t, uploads), "files that no job created must stay")
 	assert.Equal(t, []string{"done.mp4"}, filesUnder(t, converted))
 	assert.NoDirExists(t, filepath.Join(converted, constants.TempDirName))

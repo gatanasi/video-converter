@@ -71,13 +71,16 @@ func (c *Client) get(ctx context.Context, address string, timeout time.Duration,
 }
 
 // checkRedirect keeps the API key from other hosts. On a redirect, net/http copies all headers of
-// the first request except for a few that it knows to be secret.
+// the first request except for a few that it knows to be secret. Like those, the key is not sent
+// again after a redirect to another host, even if the next one leads back.
 func checkRedirect(req *http.Request, via []*http.Request) error {
 	if len(via) >= 10 { // The limit of net/http, which this function replaces
 		return errors.New("stopped after 10 redirects")
 	}
-	if first := via[0].URL; req.URL.Scheme != first.Scheme || req.URL.Host != first.Host {
-		req.Header.Del(apiKeyHeader)
+	for _, earlier := range via {
+		if req.URL.Scheme != earlier.URL.Scheme || req.URL.Host != earlier.URL.Host {
+			req.Header.Del(apiKeyHeader)
+		}
 	}
 	return nil
 }

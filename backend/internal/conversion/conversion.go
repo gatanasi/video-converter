@@ -316,8 +316,8 @@ func ffmpegArgs(job Job, info mediaInfo, outputPath string) ([]string, error) {
 		"-i", job.InputPath,
 		"-threads", strconv.Itoa(threadCount),
 		"-progress", "pipe:1", // Send progress info to stdout
-		"-nostats",            // Suppress encoding stats on stderr
-		"-v", "level+warning", // Write warnings and errors to stderr, and say which is which
+		"-nostats",             // Suppress encoding stats on stderr
+		"-v", "+level+warning", // Write warnings and errors to stderr, and say which is which
 	}
 
 	// Add video filters if requested
