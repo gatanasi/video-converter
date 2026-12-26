@@ -263,8 +263,9 @@ func TestServer_DisconnectsStalledClients(t *testing.T) {
 	})
 }
 
-// A client that has sent too much and then waits gets its answer now, not when a deadline ends.
-func TestServer_RefusesOversizedBodyAtOnce(t *testing.T) {
+// The server often refuses a request while the client is still sending it. The answer must not wait
+// for the rest, and must still arrive.
+func TestServer_AnswersBeforeTheBodyEnds(t *testing.T) {
 	video, videoType := uploadBody(t, maxFileSize+1)
 	form, formType := uploadBody(t, maxFileSize+constants.UploadSizeBuffer)
 	formWithoutVideo := strings.Replace(form.String(), "videoFile", "unknown", 1) // Only the limit of the whole form applies
@@ -277,6 +278,7 @@ func TestServer_RefusesOversizedBodyAtOnce(t *testing.T) {
 		{"form", api.RouteConvertUpload, formType, formWithoutVideo, http.StatusRequestEntityTooLarge},
 		{"JSON", api.RouteConvertFromDrive, "application/json",
 			strings.Repeat(" ", constants.MaxJSONRequestSize+1), http.StatusBadRequest},
+		{"unread body", api.RouteListFiles, "text/plain", "x", http.StatusMethodNotAllowed},
 	}
 
 	// In both cases, the end of the body never arrives
@@ -330,6 +332,19 @@ func TestServer_RefusesOversizedBodyAtOnce(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestServer_KeepsConnectionAfterTheBodyEnds(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		server := startServer(t, nil)
+
+		res, err := server.client.Post("http://server"+api.RouteConvertFromDrive, "application/json", strings.NewReader("{}"))
+		require.NoError(t, err)
+		defer func() { _ = res.Body.Close() }()
+
+		assert.Equal(t, http.StatusBadRequest, res.StatusCode)
+		assert.False(t, res.Close, "a refusal closed the connection of a client that had sent everything")
+	})
 }
 
 func TestServer_EventStreamStaysOpen(t *testing.T) {
