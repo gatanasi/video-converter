@@ -4,7 +4,9 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"fmt"
 	"io"
+	"log"
 	"mime/multipart"
 	"net"
 	"net/http"
@@ -63,6 +65,8 @@ func (l *pipeListener) dial() (net.Conn, error) {
 	}
 }
 
+const maxFileSize = 2 << 20
+
 type testServer struct {
 	*appServer
 	listener  *pipeListener
@@ -76,7 +80,7 @@ func startServer(t *testing.T, handler http.Handler) *testServer {
 	t.Helper()
 	dir := t.TempDir()
 	conf := models.Config{
-		MaxFileSize:  100 << 20,
+		MaxFileSize:  maxFileSize,
 		UploadsDir:   filepath.Join(dir, "uploads"),
 		ConvertedDir: filepath.Join(dir, "converted"),
 		WorkerCount:  1,
@@ -259,6 +263,50 @@ func TestServer_DisconnectsStalledClients(t *testing.T) {
 	})
 }
 
+// A client that has sent too much and then waits gets its answer now, not when a deadline ends.
+func TestServer_RefusesOversizedBodyAtOnce(t *testing.T) {
+	upload, uploadType := uploadBody(t, maxFileSize+constants.UploadSizeBuffer)
+
+	tests := []struct {
+		name, route, contentType, body string
+		status                         int
+	}{
+		{"Upload", api.RouteConvertUpload, uploadType, upload.String(), http.StatusRequestEntityTooLarge},
+		{"JSON", api.RouteConvertFromDrive, "application/json",
+			strings.Repeat(" ", constants.MaxJSONRequestSize+1), http.StatusBadRequest},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				server := startServer(t, nil)
+				conn, err := server.listener.dial()
+				require.NoError(t, err)
+				sent := make(chan struct{})
+				defer func() {
+					_ = conn.Close()
+					<-sent
+				}()
+
+				start := time.Now()
+				go func() {
+					defer close(sent)
+					// The chunk that would end the body is missing
+					_, _ = fmt.Fprintf(conn, "POST %s HTTP/1.1\r\nHost: server\r\nContent-Type: %s\r\n"+
+						"Transfer-Encoding: chunked\r\n\r\n%x\r\n%s\r\n", tt.route, tt.contentType, len(tt.body), tt.body)
+				}()
+				res, err := http.ReadResponse(bufio.NewReader(conn), nil)
+				require.NoError(t, err)
+				defer func() { _ = res.Body.Close() }()
+
+				assert.Equal(t, tt.status, res.StatusCode)
+				assert.True(t, res.Close, "the answer has no Connection: close")
+				assert.Zero(t, time.Since(start))
+			})
+		})
+	}
+}
+
 func TestServer_EventStreamStaysOpen(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		server := startServer(t, nil)
@@ -350,6 +398,10 @@ func TestShutdown_WaitsForHandlersThatWereCutOff(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
+				var logs bytes.Buffer
+				original := log.Writer()
+				log.SetOutput(&logs)
+				t.Cleanup(func() { log.SetOutput(original) })
 				var finished atomic.Bool
 				server := startServer(t, http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 					_, err := io.Copy(io.Discard, r.Body)
@@ -369,6 +421,7 @@ func TestShutdown_WaitsForHandlersThatWereCutOff(t *testing.T) {
 
 				assert.Equal(t, tt.wantFinished, finished.Load())
 				assert.InDelta(t, tt.wantDuration.Seconds(), time.Since(start).Seconds(), 0.5)
+				assert.Equal(t, !tt.wantFinished, strings.Contains(logs.String(), "1 request handler(s) still running"), logs.String())
 				time.Sleep(tt.cleanup) // A goroutine must not outlive its bubble
 			})
 		})

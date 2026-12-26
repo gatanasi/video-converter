@@ -109,6 +109,9 @@ func shutdown(server *appServer, converter *conversion.VideoConverter) {
 		for server.requests.Load() > 0 && time.Now().Before(deadline) {
 			time.Sleep(10 * time.Millisecond)
 		}
+		if running := server.requests.Load(); running > 0 {
+			log.Printf("WARN: Exiting with %d request handler(s) still running after another %v", running, constants.HandlerExitTimeout)
+		}
 	}
 }
 

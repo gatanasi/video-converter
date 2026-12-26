@@ -75,7 +75,7 @@ func TestStop_InterruptsRunningAndQueuedJobs(t *testing.T) {
 	require.NoError(t, store.Enqueue(newTestJob("queued", queuedInput, filepath.Join(dir, "queued.mp4"))))
 	waitForWorkInProgress(t, dir)
 
-	requireStopWithin(t, converter, converter.killDelay) // So SIGTERM was enough
+	requireStopWithin(t, converter, converter.killDelay/2) // So SIGTERM was enough, without SIGKILL
 
 	assertInterrupted(t, store, "running")
 	assertInterrupted(t, store, "queued")
@@ -130,7 +130,7 @@ while :; do sleep 0.02; done`, exiftoolStarted))
 		return err == nil
 	}, waitLimit, pollInterval, "exiftool never started")
 
-	requireStopWithin(t, converter, converter.killDelay)
+	requireStopWithin(t, converter, converter.killDelay/2) // So SIGINT was enough, without SIGKILL
 
 	status, ok := store.Status("finished")
 	require.True(t, ok)

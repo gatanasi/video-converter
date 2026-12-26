@@ -220,6 +220,7 @@ docker build --build-arg VERSION=dev-$(git rev-parse --short HEAD) -t video-conv
 
 # Run locally built image
 docker run -d -p 3000:3000 \
+  --stop-timeout 30 \
   -e GOOGLE_DRIVE_API_KEY="your_key" \
   -e ALLOWED_ORIGINS="*" \
   -v $(pwd)/uploads:/app/uploads \
