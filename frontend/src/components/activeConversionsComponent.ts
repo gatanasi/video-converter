@@ -276,7 +276,7 @@ export class ActiveConversionsComponent {
             await apiService.abortConversion(conversionId);
         } catch (error: unknown) {
             console.error('Error aborting conversion:', error);
-            if (!this.ended.has(conversionId)) {
+            if (!this.destroyed && !this.ended.has(conversionId)) {
                 showMessage(this.messageContainer, `Failed to abort conversion: ${getErrorMessage(error)}`, 'error');
             }
         }

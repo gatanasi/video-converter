@@ -453,6 +453,15 @@ describe('ActiveConversionsComponent (SSE mode)', () => {
             expect(messageContainer.textContent).toBe('');
         });
 
+        it('shows no error on a page that is being left', async () => {
+            vi.spyOn(console, 'error').mockImplementation(() => {});
+            vi.mocked(apiService.abortConversion).mockRejectedValue(new Error('Failed to fetch'));
+            button.click();
+            component.destroy();
+            await vi.advanceTimersByTimeAsync(0);
+            expect(messageContainer.textContent).toBe('');
+        });
+
         // The stream may be lost without the browser knowing, so the page has to ask
         describe('shows how the conversion ended', () => {
             const server = vi.mocked(apiService);
