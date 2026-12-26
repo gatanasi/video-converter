@@ -47,6 +47,13 @@ func TestFFmpegErrors(t *testing.T) {
 			"[in#0 @ 0x793ec34000] [error] moov atom not found",
 			"[error] Error opening input file /app/uploads/clip.mov.",
 		}, generic + ": moov atom not found"},
+
+		{"errors without text", []string{
+			"[in#0 @ 0x793ec34000] [error] moov atom not found\r",
+			"[in#0 @ 0x793ec34000] [error] ",
+			"[error] .",
+			"[error] \r",
+		}, generic + ": moov atom not found"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

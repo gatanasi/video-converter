@@ -29,9 +29,13 @@ func (e *ffmpegErrors) add(line string) {
 	if match == nil || absolutePath.MatchString(match[1]) {
 		return
 	}
-	e.last = strings.TrimRight(match[1], ". ")
+	message := strings.TrimRight(match[1], ". \r")
+	if message == "" {
+		return
+	}
+	e.last = message
 	if e.first == "" {
-		e.first = e.last
+		e.first = message
 	}
 }
 
