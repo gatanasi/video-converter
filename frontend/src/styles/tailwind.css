@@ -491,8 +491,9 @@
     color: var(--danger);
   }
 
-  .multi-progress-item[data-state="aborted"] .multi-progress-info {
-    opacity: 0.5;
+  .multi-progress-item[data-state="aborted"] {
+    .multi-progress-label { opacity: 0.5; }
+    .multi-progress-percent { color: var(--warning); }
   }
 
   .multi-progress-item[data-state="forgotten"] :is(.multi-progress-percent, .multi-progress-error) {
