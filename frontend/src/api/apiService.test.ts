@@ -169,6 +169,25 @@ describe('getConversionStatus', () => {
     });
 });
 
+describe('abortConversion', () => {
+    beforeEach(() => {
+        vi.spyOn(console, 'error').mockImplementation(() => {});
+    });
+
+    it.each([
+        ['has already ended', 409, 'Conversion already complete or aborted'],
+        ['is not known to the server', 404, 'Conversion not found'],
+    ])('has nothing to do for a conversion that %s', async (_, status, error) => {
+        vi.stubGlobal('fetch', async () => new Response(JSON.stringify({ error }), { status }));
+        await expect(apiService.abortConversion('a')).resolves.toBeUndefined();
+    });
+
+    it('fails when the server cannot do it', async () => {
+        vi.stubGlobal('fetch', async () => new Response('', { status: 500 }));
+        await expect(apiService.abortConversion('a')).rejects.toThrow('HTTP error 500');
+    });
+});
+
 describe('the stream of active conversions', () => {
     class FakeSource extends EventTarget {
         static opened: FakeSource[] = [];

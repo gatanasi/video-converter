@@ -16,6 +16,20 @@ vi.mock('./api/apiService.js', () => ({
     },
 }));
 
+it('loads the page again if the Back button shows it after it was left', () => {
+    loadPage();
+    const reload = vi.fn();
+    vi.stubGlobal('location', { hash: '', reload });
+    document.dispatchEvent(new Event('DOMContentLoaded'));
+    window.dispatchEvent(new Event('pageshow'));
+    expect(reload).not.toHaveBeenCalled();
+
+    window.dispatchEvent(new Event('beforeunload'));
+    window.dispatchEvent(new Event('pageshow'));
+    expect(reload).toHaveBeenCalledOnce();
+    vi.unstubAllGlobals();
+});
+
 describe('Video conversion page', () => {
     let app: App;
     let convert: HTMLButtonElement;

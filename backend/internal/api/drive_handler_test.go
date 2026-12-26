@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -262,6 +263,25 @@ func TestListDriveVideosHandler(t *testing.T) {
 		var response models.ConversionResponse
 		require.NoError(t, json.NewDecoder(res.Body).Decode(&response))
 		assert.Equal(t, "Folder not found, or not shared publicly", response.Error)
+	})
+
+	t.Run("stops when the browser has gone", func(t *testing.T) {
+		env := newHandlerTestEnv(t)
+		ctx, cancel := context.WithCancel(t.Context())
+		requests := 0
+		server := env.useFakeDrive(t, func(w http.ResponseWriter, _ *http.Request) {
+			requests++
+			cancel()
+			_, _ = fmt.Fprint(w, `{"nextPageToken":"more"}`)
+		})
+		logs := captureLogs(t)
+
+		env.handler.ListDriveVideosHandler(httptest.NewRecorder(), newListRequest("folder-id").WithContext(ctx))
+
+		server.Close() // Waits for the last request
+		assert.Equal(t, 1, requests)
+		assert.Contains(t, logs.String(), "context canceled")
+		assert.NotContains(t, logs.String(), "ERROR", "nothing is wrong with Drive or the server")
 	})
 
 	t.Run("gives up when pages never end", func(t *testing.T) {

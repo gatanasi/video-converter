@@ -28,3 +28,13 @@ func TestFFmpegArgs_X265OnlyReportsErrors(t *testing.T) {
 	require.NotEqual(t, -1, option)
 	assert.Contains(t, strings.Split(args[option+1], ":"), "log-level=error")
 }
+
+// Without the first "+", ffmpeg would write each repeated line instead of counting them.
+func TestFFmpegArgs_KeepsTheDefaultLogFlags(t *testing.T) {
+	args, err := ffmpegArgs(Job{TargetFormat: "mp4"}, mediaInfo{}, 1, "out")
+	require.NoError(t, err)
+
+	option := slices.Index(args, "-v")
+	require.NotEqual(t, -1, option)
+	assert.Equal(t, "+level+warning", args[option+1])
+}

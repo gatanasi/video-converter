@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -146,6 +147,46 @@ func TestRedirectsKeepAPIKeyOnDrive(t *testing.T) {
 		require.NoError(t, send(&Client{APIKey: "test-api-key", BaseURL: server.URL + "/other"}))
 		require.Len(t, *requestsToOther, 1)
 		assert.Empty(t, (*requestsToOther)[0].Header.Get(apiKeyHeader), "another host received the key")
+	})
+}
+
+func TestCheckRedirect(t *testing.T) {
+	const drive = "https://drive.test/files"
+	request := func(address string) *http.Request {
+		req, err := http.NewRequest(http.MethodGet, address, nil)
+		require.NoError(t, err)
+		req.Header.Set(apiKeyHeader, "test-api-key")
+		return req
+	}
+
+	for name, tt := range map[string]struct {
+		via     []string
+		to      string
+		wantKey bool
+	}{
+		"same host":                 {[]string{drive}, "https://drive.test/moved", true},
+		"other host":                {[]string{drive}, "https://other.test/files", false},
+		"other port":                {[]string{drive}, "https://drive.test:8443/files", false},
+		"HTTP instead of HTTPS":     {[]string{drive}, "http://drive.test/files", false},
+		"further on the other host": {[]string{drive, "https://other.test/a"}, "https://other.test/b", false},
+		"back from another host":    {[]string{drive, "https://other.test/a"}, drive, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var via []*http.Request
+			for _, address := range tt.via {
+				via = append(via, request(address))
+			}
+			next := request(tt.to)
+
+			require.NoError(t, checkRedirect(next, via))
+			assert.Equal(t, tt.wantKey, next.Header.Get(apiKeyHeader) != "")
+		})
+	}
+
+	t.Run("ends after 10 redirects", func(t *testing.T) {
+		via := slices.Repeat([]*http.Request{request(drive)}, 10)
+		assert.NoError(t, checkRedirect(request(drive), via[:9]))
+		assert.Error(t, checkRedirect(request(drive), via))
 	})
 }
 

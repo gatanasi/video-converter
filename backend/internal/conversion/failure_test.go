@@ -16,7 +16,7 @@ func TestFFmpegErrors(t *testing.T) {
 
 	tests := []struct {
 		name  string
-		lines []string // As ffmpeg writes them with "-v level+warning"
+		lines []string // As ffmpeg writes them with "-v +level+warning"
 		want  string
 	}{
 		{"nothing", nil, generic},
@@ -30,6 +30,10 @@ func TestFFmpegErrors(t *testing.T) {
 		{"a single error", []string{"[fatal] Error opening input files: Invalid data found when processing input"},
 			generic + ": Error opening input files: Invalid data found when processing input"},
 		{"only warnings", []string{"[in#0 @ 0x7986c34000] [warning] misdetection possible!"}, generic},
+		{"repeated error", []string{
+			"[in#0 @ 0x793ec34000] [error] moov atom not found",
+			"    Last message repeated 5 times",
+		}, generic + ": moov atom not found"},
 		{"not from ffmpeg", []string{"ffmpeg: error while loading shared libraries: libx265.so.215"}, generic},
 		{"slashes that are no path", []string{"[error] Unsupported frame rate 30000/1001 and/or size"},
 			generic + ": Unsupported frame rate 30000/1001 and/or size"},
@@ -54,6 +58,27 @@ func TestFFmpegErrors(t *testing.T) {
 			"[vost#0:0/libx265 @ 0x796ecd8000] [error] Error submitting a packet to the muxer: No space left on device",
 			"[out#0/mp4 @ 0x796f040240] [error] Error closing file: No space left on device",
 		}, generic + ": Error submitting a packet to the muxer: No space left on device; Error closing file: No space left on device"},
+
+		// A decoder can also write after ffmpeg has given up, because it has its own thread
+		{"damage that ffmpeg survives", []string{
+			"[h264 @ 0x756ee08e00] [error] non-existing PPS 0 referenced",
+			"[h264 @ 0x756ee08e00] [error] no frame!",
+			"[aac_adtstoasc @ 0x756f12a2b0] [error] Error parsing ADTS frame header!",
+			"[mp4 @ 0x756ec37700] [error] Error applying bitstream filters to an output packet for stream #1: Invalid data found when processing input",
+			"[out#0/mp4 @ 0x756ec0c780] [error] Terminating thread with error: Invalid data found when processing input",
+			"[h264 @ 0x756ee08e00] [error] error while decoding MB 10 22, bytestream -10",
+		}, generic + ": Error parsing ADTS frame header!; Terminating thread with error: Invalid data found when processing input"},
+		{"damage that ffmpeg does not survive", []string{
+			"[h264 @ 0x74d8c98380] [error] non-existing PPS 0 referenced",
+			"[vist#0:0/h264 @ 0x74d8c1c780] [dec:h264 @ 0x74d8c2c500] [error] Decoding error: Invalid data found when processing input",
+			"[vist#0:0/h264 @ 0x74d8c1c780] [dec:h264 @ 0x74d8c2c500] [fatal] Decode error rate 1 exceeds maximum 0.666667",
+		}, generic + ": Decoding error: Invalid data found when processing input; Decode error rate 1 exceeds maximum 0.666667"},
+		{"errors without text", []string{
+			"[in#0 @ 0x793ec34000] [error] moov atom not found\r",
+			"[in#0 @ 0x793ec34000] [error] ",
+			"[error] .",
+			"[error] \r",
+		}, generic + ": moov atom not found"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

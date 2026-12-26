@@ -365,8 +365,8 @@ func ffmpegArgs(job Job, info mediaInfo, encoderThreads int, outputPath string) 
 		"-n", "-nostdin", // Never overwrite a file or wait for an answer
 		"-i", job.InputPath,
 		"-progress", "pipe:1", // Send progress info to stdout
-		"-nostats",            // Suppress encoding stats on stderr
-		"-v", "level+warning", // Write warnings and errors to stderr, and say which is which
+		"-nostats",             // Suppress encoding stats on stderr
+		"-v", "+level+warning", // Write warnings and errors to stderr, and say which is which
 	}
 
 	// Add video filters if requested
