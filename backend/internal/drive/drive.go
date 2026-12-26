@@ -91,13 +91,13 @@ func closeBody(resp *http.Response, action string) {
 	}
 }
 
-// DownloadFile downloads a file from Google Drive, respecting size limits.
-func (c *Client) DownloadFile(fileID, destinationPath string, maxFileSize int64) error {
+// DownloadFile downloads a file from Google Drive, respecting size limits, until ctx is cancelled.
+func (c *Client) DownloadFile(ctx context.Context, fileID, destinationPath string, maxFileSize int64) error {
 	log.Printf("Attempting download: File ID %s to %s", fileID, destinationPath)
 	downloadURL := fmt.Sprintf("%s/%s?alt=media", c.BaseURL, url.PathEscape(fileID))
 
 	action := fmt.Sprintf("download of file ID %s", fileID)
-	resp, err := c.get(context.Background(), downloadURL, constants.DriveAPIDownloadTimeout, action)
+	resp, err := c.get(ctx, downloadURL, constants.DriveAPIDownloadTimeout, action)
 	if err != nil {
 		return err
 	}

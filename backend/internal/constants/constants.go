@@ -11,17 +11,29 @@ const (
 	// DefaultPort is the default server port
 	DefaultPort = "3000"
 
-	// HTTPReadTimeout is the maximum duration for reading the entire request
-	HTTPReadTimeout = 60 * time.Second
+	// HTTPReadHeaderTimeout is the maximum duration for reading the request headers
+	HTTPReadHeaderTimeout = 10 * time.Second
 
-	// HTTPWriteTimeout is the maximum duration before timing out writes of the response
-	HTTPWriteTimeout = 120 * time.Second
+	// HTTPRequestBodyTimeout is the maximum duration for reading a whole request body,
+	// except on the upload route
+	HTTPRequestBodyTimeout = 60 * time.Second
+
+	// HTTPStallTimeout is how long one read of an upload, or one write of any response, may
+	// wait for the client. The kernel buffers about 1 MB between two writes of a slow
+	// download, so a short limit would cut off slow clients that are still reading.
+	HTTPStallTimeout = 5 * time.Minute
 
 	// HTTPIdleTimeout is the maximum amount of time to wait for the next request
 	HTTPIdleTimeout = 180 * time.Second
 
-	// ShutdownTimeout is the graceful shutdown timeout
-	ShutdownTimeout = 30 * time.Second
+	// ShutdownTimeout is how long open requests may take to finish during shutdown. Together
+	// with ProcessKillDelay and HandlerExitTimeout it must stay below stop_grace_period in
+	// compose.yaml.
+	ShutdownTimeout = 10 * time.Second
+
+	// HandlerExitTimeout is how long the handlers of requests that were cut off during shutdown
+	// may take to clean up
+	HandlerExitTimeout = 2 * time.Second
 )
 
 // Request Size Limits
@@ -61,6 +73,10 @@ const (
 const (
 	// FFprobeTimeout is the timeout for ffprobe operations
 	FFprobeTimeout = 15 * time.Second
+
+	// ProcessKillDelay is how long ffmpeg or exiftool may take to exit during shutdown
+	// before it is killed
+	ProcessKillDelay = 5 * time.Second
 
 	// MinThreadCount is the minimum number of threads for FFmpeg
 	MinThreadCount = 1

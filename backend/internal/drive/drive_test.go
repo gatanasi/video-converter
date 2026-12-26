@@ -36,7 +36,7 @@ func TestClientSendsAPIKeyInHeaderOnly(t *testing.T) {
 
 	_, err := client.ListVideos(t.Context(), "folder-id")
 	require.NoError(t, err)
-	require.NoError(t, client.DownloadFile("file-id", filepath.Join(t.TempDir(), "video.mp4"), 1024))
+	require.NoError(t, client.DownloadFile(t.Context(), "file-id", filepath.Join(t.TempDir(), "video.mp4"), 1024))
 
 	require.Len(t, *requests, 2)
 	for _, r := range *requests {
@@ -50,7 +50,7 @@ func TestClientEscapesIDs(t *testing.T) {
 
 	_, err := client.ListVideos(t.Context(), `x' or '\`)
 	require.NoError(t, err)
-	require.NoError(t, client.DownloadFile("../about?fields=*&x=", filepath.Join(t.TempDir(), "video.mp4"), 1024))
+	require.NoError(t, client.DownloadFile(t.Context(), "../about?fields=*&x=", filepath.Join(t.TempDir(), "video.mp4"), 1024))
 
 	require.Len(t, *requests, 2)
 	assert.Equal(t, `'x\' or \'\\' in parents and mimeType contains 'video'`, (*requests)[0].URL.Query().Get("q"))
@@ -80,7 +80,7 @@ func eachRequest(t *testing.T, test func(t *testing.T, send func(client *Client)
 			return err
 		},
 		"download": func(t *testing.T, client *Client) error {
-			return client.DownloadFile("file-id", filepath.Join(t.TempDir(), "video.mp4"), 1024)
+			return client.DownloadFile(t.Context(), "file-id", filepath.Join(t.TempDir(), "video.mp4"), 1024)
 		},
 	} {
 		t.Run(name, func(t *testing.T) { test(t, func(client *Client) error { return send(t, client) }) })

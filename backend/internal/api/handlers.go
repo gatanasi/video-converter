@@ -363,6 +363,7 @@ func (h *Handler) ConvertFromDriveHandler(w http.ResponseWriter, r *http.Request
 	var request models.DriveConversionRequest
 	r.Body = http.MaxBytesReader(w, r.Body, constants.MaxJSONRequestSize)
 	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+		closeIfTooLarge(w, err)
 		errMsg := fmt.Sprintf("Failed to parse request: %v", err)
 		log.Printf("WARN: %s", errMsg)
 		h.sendErrorResponse(w, errMsg, http.StatusBadRequest)
@@ -416,7 +417,7 @@ func (h *Handler) ConvertFromDriveHandler(w http.ResponseWriter, r *http.Request
 	h.Store.SetStatus(conversionID, status)
 
 	log.Printf("Starting download for job %s (File ID: %s) to %s", conversionID, request.FileID, uploadedFilePath)
-	if err := h.Drive.DownloadFile(request.FileID, uploadedFilePath, h.Config.MaxFileSize); err != nil {
+	if err := h.Drive.DownloadFile(h.Converter.Context(), request.FileID, uploadedFilePath, h.Config.MaxFileSize); err != nil {
 		errMsg := fmt.Sprintf("Failed to download file from Google Drive: %v", err)
 		log.Printf("ERROR [job %s]: %s", conversionID, errMsg)
 		genericErrMsg := "Failed to download file from Google Drive"
@@ -452,7 +453,7 @@ func (h *Handler) ConvertFromDriveHandler(w http.ResponseWriter, r *http.Request
 		// Replace with safe removal
 		h.safeRemoveFile(h.Config.UploadsDir, uploadedFilePath, fmt.Sprintf("job %s", conversionID))
 
-		h.sendErrorResponse(w, "Server busy, conversion queue is full", http.StatusServiceUnavailable)
+		h.sendQueueError(w, err)
 		return
 	}
 
@@ -479,6 +480,7 @@ func (h *Handler) UploadConvertHandler(w http.ResponseWriter, r *http.Request) {
 	// Parse the multipart form data
 	// Use a reasonable limit for memory usage during parsing (e.g., 32MB)
 	if err := r.ParseMultipartForm(constants.MultipartMemoryLimit); err != nil {
+		closeIfTooLarge(w, err)
 		if errors.Is(err, http.ErrMissingBoundary) {
 			h.sendErrorResponse(w, "Invalid request: Missing multipart boundary", http.StatusBadRequest)
 		} else if errors.Is(err, http.ErrNotMultipart) {
@@ -631,7 +633,7 @@ func (h *Handler) UploadConvertHandler(w http.ResponseWriter, r *http.Request) {
 		// Replace with safe file removal
 		h.safeRemoveFile(h.Config.UploadsDir, uploadedFilePath, fmt.Sprintf("job %s", conversionID))
 
-		h.sendErrorResponse(w, "Server busy, conversion queue is full", http.StatusServiceUnavailable)
+		h.sendQueueError(w, err)
 		return
 	}
 
@@ -641,6 +643,25 @@ func (h *Handler) UploadConvertHandler(w http.ResponseWriter, r *http.Request) {
 		ConversionID: conversionID,
 	}
 	h.sendJSONResponse(w, response, http.StatusAccepted)
+}
+
+// sendQueueError tells the client why its job was not accepted.
+func (h *Handler) sendQueueError(w http.ResponseWriter, err error) {
+	errMsg := "Server busy, conversion queue is full"
+	if errors.Is(err, conversion.ErrStopped) {
+		errMsg = "Server is shutting down"
+	}
+	h.sendErrorResponse(w, errMsg, http.StatusServiceUnavailable)
+}
+
+// closeIfTooLarge must be called before the answer to a request that failed with err. If the
+// body was over a size limit, it makes net/http answer at once and then close the connection.
+// Otherwise net/http first waits for the rest of the body, which the client may never send.
+func closeIfTooLarge(w http.ResponseWriter, err error) {
+	var bodyTooLarge *http.MaxBytesError
+	if errors.As(err, &bodyTooLarge) {
+		w.Header().Set("Connection", "close")
+	}
 }
 
 // StatusHandler returns the status of a conversion job.

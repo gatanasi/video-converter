@@ -71,6 +71,7 @@ docker compose down -v        # Stop and remove with volumes
 # Using docker directly
 docker run -d \
   --name video-converter \
+  --stop-timeout 30 \
   -p 3000:3000 \
   -e GOOGLE_DRIVE_API_KEY="your_key" \
   -e ALLOWED_ORIGINS="*" \

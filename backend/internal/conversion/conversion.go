@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/gatanasi/video-converter/internal/constants"
@@ -23,21 +24,32 @@ import (
 	"github.com/gatanasi/video-converter/internal/utils"
 )
 
+// ErrStopped is returned by QueueJob once Stop has been called.
+var ErrStopped = errors.New("the conversion workers are stopped")
+
 // VideoConverter manages the conversion worker pool and queue.
 type VideoConverter struct {
 	workersCount int
 	queue        chan models.ConversionJob
+	queueMutex   sync.Mutex // Keeps QueueJob from sending while Stop closes the queue
 	wg           sync.WaitGroup
 	store        *Store
-	outputPaths  sync.Map // Output paths of the jobs that are converting now
+	outputPaths  sync.Map        // Output paths of the jobs that are converting now
+	ctx          context.Context // Cancelled by Stop
+	cancel       context.CancelFunc
+	killDelay    time.Duration // How long an interrupted process may take to exit
 }
 
 // NewVideoConverter creates a new VideoConverter.
 func NewVideoConverter(workerCount int, store *Store) *VideoConverter {
+	ctx, cancel := context.WithCancel(context.Background())
 	return &VideoConverter{
 		workersCount: workerCount,
 		queue:        make(chan models.ConversionJob, workerCount*2),
 		store:        store,
+		ctx:          ctx,
+		cancel:       cancel,
+		killDelay:    constants.ProcessKillDelay,
 	}
 }
 
@@ -50,27 +62,58 @@ func (c *VideoConverter) Start() {
 	log.Printf("Started %d conversion workers", c.workersCount)
 }
 
-// Stop signals workers to stop and waits for them to finish.
+// Context returns a context that Stop cancels, for work that prepares a job.
+func (c *VideoConverter) Context() context.Context {
+	return c.ctx
+}
+
+// Stop refuses new jobs, interrupts the running ones, fails the queued ones, and waits until
+// their files are removed. It must be called only once.
 func (c *VideoConverter) Stop() {
-	close(c.queue) // Signal workers no more jobs are coming
-	c.wg.Wait()    // Wait for all worker goroutines to exit
+	c.queueMutex.Lock()
+	c.cancel()
+	close(c.queue)
+	c.queueMutex.Unlock()
+
+	c.wg.Wait() // Wait for all worker goroutines to exit
 	log.Println("All conversion workers stopped")
 }
 
-// worker processes jobs from the queue until the queue is closed.
+// worker processes jobs from the queue until the queue is closed and empty.
 func (c *VideoConverter) worker(id int) {
 	defer c.wg.Done()
 	log.Printf("Worker %d started", id)
 	for job := range c.queue {
-		log.Printf("Worker %d: Processing job %s (File: %s)", id, job.ConversionID, filepath.Base(job.UploadedFilePath))
-		c.convertVideo(job)
-		log.Printf("Worker %d: Finished job %s", id, job.ConversionID)
+		if c.ctx.Err() == nil {
+			log.Printf("Worker %d: Processing job %s (File: %s)", id, job.ConversionID, filepath.Base(job.UploadedFilePath))
+			c.convertVideo(job)
+			log.Printf("Worker %d: Finished job %s", id, job.ConversionID)
+		}
+		if c.ctx.Err() != nil {
+			c.discardJob(job)
+		}
 	}
 	log.Printf("Worker %d stopped", id)
 }
 
-// QueueJob adds a job to the conversion queue. Returns error if queue is full.
+// discardJob fails a job that Stop interrupted or that never started, and removes its input.
+// It changes nothing for a job that had already finished.
+func (c *VideoConverter) discardJob(job models.ConversionJob) {
+	c.store.UpdateStatusWithError(job.ConversionID, "Conversion interrupted: the server is shutting down")
+	if err := os.Remove(job.UploadedFilePath); err != nil && !os.IsNotExist(err) {
+		log.Printf("WARN [job %s]: Failed to remove input file %s of interrupted job: %v", job.ConversionID, job.UploadedFilePath, err)
+	}
+}
+
+// QueueJob adds a job to the conversion queue. Returns an error if the queue is full, or
+// ErrStopped after Stop.
 func (c *VideoConverter) QueueJob(job models.ConversionJob) error {
+	c.queueMutex.Lock()
+	defer c.queueMutex.Unlock()
+	if c.ctx.Err() != nil {
+		return ErrStopped
+	}
+
 	select {
 	case c.queue <- job:
 		log.Printf("Job %s queued (File: %s)", job.ConversionID, filepath.Base(job.UploadedFilePath))
@@ -90,8 +133,8 @@ type mediaInfo struct {
 }
 
 // probeMedia reads the duration and audio stream codecs of a file with a single ffprobe call.
-func probeMedia(filePath string) (mediaInfo, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), constants.FFprobeTimeout)
+func probeMedia(ctx context.Context, filePath string) (mediaInfo, error) {
+	ctx, cancel := context.WithTimeout(ctx, constants.FFprobeTimeout)
 	defer cancel()
 
 	// JSON keeps parsing exact: text and CSV output add separators for nested side data
@@ -153,6 +196,15 @@ func selectAudioCodec(sourceCodecs []string) string {
 	return "copy"
 }
 
+// command prepares a process that gets stopSignal when Stop is called, and is killed if it
+// has not exited after killDelay.
+func (c *VideoConverter) command(stopSignal os.Signal, name string, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(c.ctx, name, args...)
+	cmd.Cancel = func() error { return cmd.Process.Signal(stopSignal) }
+	cmd.WaitDelay = c.killDelay
+	return cmd
+}
+
 // claimOutputPath reserves path for one job until release is called. It reports false if a
 // file is already there or another running job holds the path. convertVideo needs this
 // before it starts: it edits and deletes whatever is at its output path, and ffmpeg exits 0
@@ -179,7 +231,10 @@ func (c *VideoConverter) convertVideo(job models.ConversionJob) {
 	// --- Probe Input ---
 	// Duration drives progress; audio codecs decide whether kept audio can be copied.
 	// On failure the zero mediaInfo means estimated progress and AAC re-encoding.
-	info, probeErr := probeMedia(inputPath)
+	info, probeErr := probeMedia(c.ctx, inputPath)
+	if c.ctx.Err() != nil {
+		return // The worker discards the job
+	}
 	if probeErr != nil {
 		log.Printf("WARN [job %s]: Could not probe input: %v. Progress estimation will be inaccurate and kept audio will be re-encoded to AAC.", conversionID, probeErr)
 	} else {
@@ -279,7 +334,7 @@ func (c *VideoConverter) convertVideo(job models.ConversionJob) {
 	ffmpegArgs = append(ffmpegArgs, outputPath)
 
 	log.Printf("Executing FFmpeg for job %s: ffmpeg %s", conversionID, strings.Join(ffmpegArgs, " "))
-	cmd := exec.Command("ffmpeg", ffmpegArgs...)
+	cmd := c.command(syscall.SIGTERM, "ffmpeg", ffmpegArgs...)
 
 	// Register command for potential abort
 	c.store.RegisterActiveCmd(conversionID, cmd)
@@ -340,6 +395,14 @@ func (c *VideoConverter) convertVideo(job models.ConversionJob) {
 
 	// Check FFmpeg exit code *after* reading pipes
 	if err != nil {
+		if c.ctx.Err() != nil {
+			// Stop interrupted FFmpeg, so the output is incomplete. The worker discards the job.
+			if removeErr := os.Remove(outputPath); removeErr != nil && !os.IsNotExist(removeErr) {
+				log.Printf("WARN [job %s]: Failed to remove output file %s of interrupted job: %v", conversionID, outputPath, removeErr)
+			}
+			return
+		}
+
 		// Fetch status *once* after command completion to check for abort/errors
 		currentStatus, exists := c.store.GetStatus(conversionID)
 		if !exists {
@@ -420,7 +483,9 @@ func (c *VideoConverter) convertVideo(job models.ConversionJob) {
 	// -overwrite_original modifies the output file directly
 	// -preserve keeps original file modification time if possible
 	// -P preserves filesystem timestamp
-	exifCmd := exec.Command("exiftool", "-tagsFromFile", inputPath, "-preserve", "-overwrite_original", outputPath)
+	// The video itself is finished here, so if Stop interrupts exiftool the job still succeeds.
+	// exiftool removes its temporary file on SIGINT, but not on SIGTERM.
+	exifCmd := c.command(syscall.SIGINT, "exiftool", "-tagsFromFile", inputPath, "-preserve", "-overwrite_original", outputPath)
 	exifOutput, exifErr := exifCmd.CombinedOutput()
 	if exifErr != nil {
 		// Log warning, don't fail the conversion
