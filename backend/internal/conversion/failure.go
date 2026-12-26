@@ -14,19 +14,28 @@ import (
 // "-v +level+warning" adds. x265 writes its own lines and always adds the level.
 var errorLine = regexp.MustCompile(`^(?:x265 |\[[^\]]+ @ [^\]]+\] )*\[(?:error|fatal|panic)\]:? *(.+)`)
 
+// survivedError matches errors after which ffmpeg continues, so they do not say why it failed. Video
+// decoders report damage this way and go on with the next picture. If too much is damaged, ffmpeg
+// says so itself, for example "Decode error rate 1 exceeds maximum 0.666667".
+//
+// Nothing marks a line as written by a decoder, so this names the usual ones. AAC is missing because
+// the encoder has the same name.
+var survivedError = regexp.MustCompile(`^\[(?:h264|hevc|libdav1d|mpeg2video|mpeg4|prores|vp8|vp9) @ `)
+
 // absolutePath matches a slash that does not continue a word, or a Windows drive. FFmpeg writes
 // other slashes too, such as in "30000/1001".
 var absolutePath = regexp.MustCompile(`(^|[^\w.])/\S|[A-Za-z]:\\`)
 
 // ffmpegErrors collects what ffmpeg says about a failure. The first error usually is the cause of
 // the others. But ffmpeg can continue after some errors, and then the last one says why it ended.
+// It is only a hint and can still name an error that ffmpeg survived. The server log has every line.
 type ffmpegErrors struct{ first, last string }
 
 // add takes a line of ffmpeg's output. Errors that name a file are left out, because the name is a
 // path on the server.
 func (e *ffmpegErrors) add(line string) {
 	match := errorLine.FindStringSubmatch(line)
-	if match == nil || absolutePath.MatchString(match[1]) {
+	if match == nil || survivedError.MatchString(line) || absolutePath.MatchString(match[1]) {
 		return
 	}
 	message := strings.TrimRight(match[1], ". \r")

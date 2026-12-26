@@ -52,6 +52,20 @@ func TestFFmpegErrors(t *testing.T) {
 			"[error] Error opening input file /app/uploads/clip.mov.",
 		}, generic + ": moov atom not found"},
 
+		// A decoder can also write after ffmpeg has given up, because it has its own thread
+		{"damage that ffmpeg survives", []string{
+			"[h264 @ 0x756ee08e00] [error] non-existing PPS 0 referenced",
+			"[h264 @ 0x756ee08e00] [error] no frame!",
+			"[aac_adtstoasc @ 0x756f12a2b0] [error] Error parsing ADTS frame header!",
+			"[mp4 @ 0x756ec37700] [error] Error applying bitstream filters to an output packet for stream #1: Invalid data found when processing input",
+			"[out#0/mp4 @ 0x756ec0c780] [error] Terminating thread with error: Invalid data found when processing input",
+			"[h264 @ 0x756ee08e00] [error] error while decoding MB 10 22, bytestream -10",
+		}, generic + ": Error parsing ADTS frame header!; Terminating thread with error: Invalid data found when processing input"},
+		{"damage that ffmpeg does not survive", []string{
+			"[h264 @ 0x74d8c98380] [error] non-existing PPS 0 referenced",
+			"[vist#0:0/h264 @ 0x74d8c1c780] [dec:h264 @ 0x74d8c2c500] [error] Decoding error: Invalid data found when processing input",
+			"[vist#0:0/h264 @ 0x74d8c1c780] [dec:h264 @ 0x74d8c2c500] [fatal] Decode error rate 1 exceeds maximum 0.666667",
+		}, generic + ": Decoding error: Invalid data found when processing input; Decode error rate 1 exceeds maximum 0.666667"},
 		{"errors without text", []string{
 			"[in#0 @ 0x793ec34000] [error] moov atom not found\r",
 			"[in#0 @ 0x793ec34000] [error] ",
