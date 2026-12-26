@@ -38,8 +38,9 @@ func InitCORS(allowedOrigins []string) {
 //   - it is the server's own page (see isOwnPage), or
 //   - its origin is one of the allowed origins, or these include "*".
 //
-// Requests of other pages are refused. Requests without an Origin header do not come from a page
-// of another origin and pass.
+// Requests of other pages are refused if they have an Origin header, as every POST and DELETE does.
+// Browsers leave it out for links, images and the like, also on pages of other origins. These
+// requests pass, so a GET must never change anything.
 func CORS(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		origin := r.Header.Get("Origin")
