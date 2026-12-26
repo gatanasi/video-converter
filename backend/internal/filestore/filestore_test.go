@@ -100,6 +100,21 @@ func TestSanitizeFilename(t *testing.T) {
 		assert.Greater(t, len(sanitized), 0)
 	})
 
+	// The routes for converted files refuse every name with two dots in a row.
+	t.Run("leaves no dots in a row", func(t *testing.T) {
+		tooLong := strings.Repeat("a", constants.MaxFilenameLength-len(".")-len(".mov"))
+		cases := map[string]string{
+			"my..clip.mov":        "my.clip.mov",
+			"wait.....what..mov":  "wait.what.mov",
+			"a.. ..b.mov":         "a._.b.mov",
+			tooLong + ".bc.mov":   tooLong + ".mov", // It is shortened right after the first dot
+			tooLong + "...bc.mov": tooLong + ".mov",
+		}
+		for input, expected := range cases {
+			assert.Equal(t, expected, SanitizeFilename(input))
+		}
+	})
+
 	t.Run("handles extension longer than max length", func(t *testing.T) {
 		t.Parallel()
 		longExt := "." + strings.Repeat("b", constants.MaxFilenameLength)

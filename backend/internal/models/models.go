@@ -13,6 +13,7 @@ type Config struct {
 	ConvertedDir         string // Absolute path
 	GoogleDriveAPIKey    string
 	WorkerCount          int
+	ReverseMemoryLimit   int64 // In bytes, for each conversion that reverses a video
 	AllowedOrigins       []string
 	DefaultDriveFolderId string
 }

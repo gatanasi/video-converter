@@ -89,9 +89,8 @@ export class ActiveConversionsComponent {
             let conversions: ConversionStatus[];
             try {
                 conversions = await apiService.listActiveConversions();
-            } catch (error: unknown) {
-                console.error('Error loading active conversions:', error);
-                return;
+            } catch {
+                return; // The next poll tries again. The API service has logged the error
             } finally {
                 isWaiting = false;
             }
@@ -128,8 +127,8 @@ export class ActiveConversionsComponent {
         let status: ConversionStatus | null;
         try {
             status = await apiService.getConversionStatus(conversionId);
-        } catch (error: unknown) {
-            console.error(`Error fetching status for ${conversionId}:`, error);
+        } catch {
+            // The API service has logged the error
             window.setTimeout(() => {
                 this.refreshing.delete(conversionId);
                 void this.refreshStatus(conversionId);

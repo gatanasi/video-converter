@@ -69,7 +69,7 @@ func TestStop_InterruptsRunningAndQueuedJobs(t *testing.T) {
 	putInPath(t, "ffmpeg", fmt.Sprintf("exec '%s' -stream_loop -1 -re \"$@\"", ffmpeg))
 
 	store := NewStore()
-	converter := NewVideoConverter(1, store)
+	converter := NewVideoConverter(1, 0, store)
 	converter.Start()
 	require.NoError(t, store.Enqueue(newTestJob("running", runningInput, filepath.Join(dir, "running.mp4"))))
 	require.NoError(t, store.Enqueue(newTestJob("queued", queuedInput, filepath.Join(dir, "queued.mp4"))))
@@ -93,7 +93,7 @@ echo partial > "$output"
 exec sleep 60`)
 
 	store := NewStore()
-	converter := NewVideoConverter(1, store)
+	converter := NewVideoConverter(1, 0, store)
 	converter.killDelay = 50 * time.Millisecond
 	converter.Start()
 	require.NoError(t, store.Enqueue(newTestJob("stubborn", input, output)))
@@ -122,7 +122,7 @@ touch '%s'
 while :; do sleep 0.02; done`, exiftoolStarted))
 
 	store := NewStore()
-	converter := NewVideoConverter(1, store)
+	converter := NewVideoConverter(1, 0, store)
 	converter.Start()
 	require.NoError(t, store.Enqueue(newTestJob("finished", input, output)))
 	require.Eventually(t, func() bool {
@@ -146,7 +146,7 @@ func TestStop_KeepsFilesOfOtherJobs(t *testing.T) {
 	require.NoError(t, os.WriteFile(output, []byte("another job's result"), 0o600))
 
 	store := NewStore()
-	converter := NewVideoConverter(1, store)
+	converter := NewVideoConverter(1, 0, store)
 	require.NoError(t, store.Enqueue(newTestJob("queued", input, output)))
 	converter.Start()
 	requireStopWithin(t, converter, 5*time.Second)
@@ -159,7 +159,7 @@ func TestEnqueue_WhileStopping(t *testing.T) {
 	t.Setenv("PATH", t.TempDir()) // Without ffmpeg every job fails at once
 	dir := t.TempDir()
 	store := NewStore()
-	converter := NewVideoConverter(2, store)
+	converter := NewVideoConverter(2, 0, store)
 	converter.Start()
 
 	accepted := make(chan []string)

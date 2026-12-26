@@ -89,7 +89,7 @@ func startServer(t *testing.T, handler http.Handler) *testServer {
 	require.NoError(t, os.Mkdir(conf.ConvertedDir, 0o755))
 
 	store := conversion.NewStore()
-	converter := conversion.NewVideoConverter(conf.WorkerCount, store)
+	converter := conversion.NewVideoConverter(conf.WorkerCount, conf.ReverseMemoryLimit, store)
 	if handler == nil {
 		mux := http.NewServeMux()
 		api.NewHandler(conf, converter, store).SetupRoutes(mux)
@@ -473,7 +473,7 @@ func TestStart_RemovesLeftoversOnlyIfThePortIsFree(t *testing.T) {
 	conf := models.Config{UploadsDir: t.TempDir(), ConvertedDir: t.TempDir()}
 	upload := filepath.Join(conf.UploadsDir, conversion.InputFileName(uuid.NewString(), "clip.mov"))
 	require.NoError(t, os.WriteFile(upload, []byte("video"), 0o600))
-	converter := conversion.NewVideoConverter(1, conversion.NewStore())
+	converter := conversion.NewVideoConverter(1, 0, conversion.NewStore())
 	t.Cleanup(converter.Stop)
 
 	other, err := net.Listen("tcp", ":0")

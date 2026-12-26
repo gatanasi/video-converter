@@ -128,7 +128,7 @@ main() {
   log_info "Running smoke tests..."
   echo ""
   
-  export BASE_URL
+  export BASE_URL CONTAINER_NAME
   if pnpm --filter smoke-tests test; then
     log_success "All smoke tests passed!"
     exit 0

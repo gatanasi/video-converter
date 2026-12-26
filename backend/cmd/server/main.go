@@ -40,7 +40,7 @@ func main() {
 	// Create conversion store for tracking active conversions
 	store := conversion.NewStore()
 
-	converter := conversion.NewVideoConverter(conf.WorkerCount, store)
+	converter := conversion.NewVideoConverter(conf.WorkerCount, conf.ReverseMemoryLimit, store)
 
 	handler := api.NewHandler(conf, converter, store)
 

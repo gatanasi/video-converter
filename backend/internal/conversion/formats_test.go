@@ -14,14 +14,14 @@ func TestFFmpegArgs_OnlyForTargetFormats(t *testing.T) {
 		_, known := MediaType(format)
 		assert.Equal(t, want, known, format)
 
-		_, err := ffmpegArgs(Job{TargetFormat: format}, mediaInfo{}, "out")
+		_, err := ffmpegArgs(Job{TargetFormat: format}, mediaInfo{}, 1, "out")
 		assert.Equal(t, want, err == nil, format)
 	}
 }
 
 // x265 does not follow ffmpeg's "-v". Without its own level, it writes a summary for every video.
 func TestFFmpegArgs_X265OnlyReportsErrors(t *testing.T) {
-	args, err := ffmpegArgs(Job{TargetFormat: "mp4"}, mediaInfo{}, "out")
+	args, err := ffmpegArgs(Job{TargetFormat: "mp4"}, mediaInfo{}, 1, "out")
 	require.NoError(t, err)
 
 	option := slices.Index(args, "-x265-params")
@@ -31,7 +31,7 @@ func TestFFmpegArgs_X265OnlyReportsErrors(t *testing.T) {
 
 // Without the first "+", ffmpeg would write each repeated line instead of counting them.
 func TestFFmpegArgs_KeepsTheDefaultLogFlags(t *testing.T) {
-	args, err := ffmpegArgs(Job{TargetFormat: "mp4"}, mediaInfo{}, "out")
+	args, err := ffmpegArgs(Job{TargetFormat: "mp4"}, mediaInfo{}, 1, "out")
 	require.NoError(t, err)
 
 	option := slices.Index(args, "-v")

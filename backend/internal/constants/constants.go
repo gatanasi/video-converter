@@ -84,18 +84,15 @@ const (
 	// FFprobeTimeout is the timeout for ffprobe operations
 	FFprobeTimeout = 15 * time.Second
 
+	// FFprobeCountTimeout is the timeout for ffprobe if it has to read the whole file
+	FFprobeCountTimeout = 2 * time.Minute
+
 	// ProcessKillDelay is how long an interrupted ffmpeg or exiftool may take to exit before
 	// it is killed
 	ProcessKillDelay = 5 * time.Second
 
 	// MaxOutputLineLength is how much of one line of ffmpeg's output is processed
 	MaxOutputLineLength = 4 * 1024
-
-	// MinThreadCount is the minimum number of threads for FFmpeg
-	MinThreadCount = 1
-
-	// ThreadCountReserve is the number of CPU cores to reserve (not use for FFmpeg)
-	ThreadCountReserve = 2
 
 	// ProgressUpdateThrottle is the minimum time between progress updates
 	ProgressUpdateThrottle = 500 * time.Millisecond
@@ -135,6 +132,14 @@ const (
 const (
 	// DefaultMaxFileSizeMB is the default maximum file size in megabytes
 	DefaultMaxFileSizeMB = 2000
+
+	// DefaultWorkerCount is how many conversions run at the same time by default. More of them
+	// need more memory, but are hardly faster, because they share the CPU cores.
+	DefaultWorkerCount = 2
+
+	// DefaultReverseMemoryLimitMB is how much memory the frames of a reversed video may need by
+	// default, in megabytes. This is enough for about 10 seconds in 1080p.
+	DefaultReverseMemoryLimitMB = 1024
 
 	// DefaultUploadsDir is the default directory for uploaded files
 	DefaultUploadsDir = "uploads"

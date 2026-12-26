@@ -5,7 +5,6 @@ import (
 	"log"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 
@@ -25,13 +24,10 @@ func New() models.Config {
 	config.UploadsDir = dirEnv("UPLOADS_DIR", constants.DefaultUploadsDir)
 	config.ConvertedDir = dirEnv("CONVERTED_DIR", constants.DefaultConvertedDir)
 
-	defaultWorkers := runtime.NumCPU()
-	workerCountStr := getEnv("WORKER_COUNT", strconv.Itoa(defaultWorkers)) // Get string for logging
-	config.WorkerCount = parseIntEnv("WORKER_COUNT", defaultWorkers)
-	if config.WorkerCount < 1 {
-		log.Printf("Warning: Invalid WORKER_COUNT '%s', using default %d", workerCountStr, defaultWorkers)
-		config.WorkerCount = defaultWorkers
-	}
+	config.WorkerCount = parsePositiveIntEnv("WORKER_COUNT", constants.DefaultWorkerCount)
+
+	reverseMemoryLimitMB := parsePositiveIntEnv("REVERSE_MEMORY_LIMIT_MB", constants.DefaultReverseMemoryLimitMB)
+	config.ReverseMemoryLimit = int64(reverseMemoryLimitMB) * 1024 * 1024
 
 	config.DefaultDriveFolderId = getEnv("DEFAULT_DRIVE_FOLDER_ID", "")
 	if config.DefaultDriveFolderId != "" {
@@ -58,8 +54,8 @@ func New() models.Config {
 		}
 	}
 
-	log.Printf("Configuration loaded: Port=%s, MaxFileSize=%dMB, Workers=%d, AllowedOrigins=%v",
-		config.Port, maxFileSizeMB, config.WorkerCount, config.AllowedOrigins)
+	log.Printf("Configuration loaded: Port=%s, MaxFileSize=%dMB, Workers=%d, ReverseMemoryLimit=%dMB, AllowedOrigins=%v",
+		config.Port, maxFileSizeMB, config.WorkerCount, reverseMemoryLimitMB, config.AllowedOrigins)
 
 	return config
 }
@@ -94,6 +90,16 @@ func parseIntEnv(key string, fallback int) int {
 	value, err := strconv.Atoi(valueStr)
 	if err != nil {
 		log.Printf("Warning: Invalid integer value for %s ('%s'), using default %d", key, valueStr, fallback)
+		return fallback
+	}
+	return value
+}
+
+// parsePositiveIntEnv is parseIntEnv for values that must be at least 1.
+func parsePositiveIntEnv(key string, fallback int) int {
+	value := parseIntEnv(key, fallback)
+	if value < 1 {
+		log.Printf("Warning: %s must be at least 1, not %d; using default %d", key, value, fallback)
 		return fallback
 	}
 	return value

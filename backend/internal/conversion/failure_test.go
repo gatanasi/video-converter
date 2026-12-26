@@ -52,6 +52,13 @@ func TestFFmpegErrors(t *testing.T) {
 			"[error] Error opening input file /app/uploads/clip.mov.",
 		}, generic + ": moov atom not found"},
 
+		{"harmless error of x265 before the cause", []string{
+			"x265 [error]: unable to set thread affinity for NUMA node mask",
+			"x265 [error]: unable to set thread affinity for NUMA node mask",
+			"[vost#0:0/libx265 @ 0x796ecd8000] [error] Error submitting a packet to the muxer: No space left on device",
+			"[out#0/mp4 @ 0x796f040240] [error] Error closing file: No space left on device",
+		}, generic + ": Error submitting a packet to the muxer: No space left on device; Error closing file: No space left on device"},
+
 		// A decoder can also write after ffmpeg has given up, because it has its own thread
 		{"damage that ffmpeg survives", []string{
 			"[h264 @ 0x756ee08e00] [error] non-existing PPS 0 referenced",

@@ -25,19 +25,31 @@ import (
 
 // VideoConverter runs the workers that process the jobs of a Store.
 type VideoConverter struct {
-	workersCount int
-	store        *Store
-	wg           sync.WaitGroup
-	killDelay    time.Duration // How long an interrupted process may take to exit
+	workersCount       int
+	encoderThreads     int   // For each worker
+	reverseMemoryLimit int64 // For each worker, in bytes
+	store              *Store
+	wg                 sync.WaitGroup
+	killDelay          time.Duration // How long an interrupted process may take to exit
 }
 
-// NewVideoConverter creates a converter without starting its workers.
-func NewVideoConverter(workerCount int, store *Store) *VideoConverter {
+// NewVideoConverter creates a converter without starting its workers. Each worker may use up to
+// reverseMemoryLimit bytes for the frames of a video that it reverses.
+func NewVideoConverter(workerCount int, reverseMemoryLimit int64, store *Store) *VideoConverter {
 	return &VideoConverter{
 		workersCount: workerCount,
-		store:        store,
-		killDelay:    constants.ProcessKillDelay,
+		// Unlike NumCPU, GOMAXPROCS takes the CPU limit of a container into account
+		encoderThreads:     encoderThreads(runtime.GOMAXPROCS(0), workerCount),
+		reverseMemoryLimit: reverseMemoryLimit,
+		store:              store,
+		killDelay:          constants.ProcessKillDelay,
 	}
+}
+
+// encoderThreads divides the CPUs among the workers, so that all encoders together do not run
+// many more threads than there are CPUs.
+func encoderThreads(cpus, workers int) int {
+	return max(cpus/workers, 1)
 }
 
 // Start initializes and starts the conversion workers.
@@ -46,7 +58,7 @@ func (c *VideoConverter) Start() {
 	for i := 0; i < c.workersCount; i++ {
 		go c.worker(i + 1)
 	}
-	log.Printf("Started %d conversion workers", c.workersCount)
+	log.Printf("Started %d conversion workers with %d encoder threads each", c.workersCount, c.encoderThreads)
 }
 
 // Stop refuses new jobs, fails the current ones, and waits until their files are removed.
@@ -92,22 +104,50 @@ func (c *VideoConverter) worker(id int) {
 type mediaInfo struct {
 	DurationSeconds float64  // 0 when ffprobe reports no valid duration
 	AudioCodecs     []string // Codec name of each audio stream, in stream order
+	Streams         []mediaStream
 }
 
-// probeMedia reads the duration and audio stream codecs of a file with a single ffprobe call.
-func probeMedia(ctx context.Context, filePath string) (mediaInfo, error) {
-	ctx, cancel := context.WithTimeout(ctx, constants.FFprobeTimeout)
+// mediaStream is what ffprobe reports about a stream. A value that it does not know is zero.
+type mediaStream struct {
+	Type    string `json:"codec_type"`
+	Codec   string `json:"codec_name"`
+	Packets int64  `json:"nb_read_packets,string"` // Zero unless they were counted
+
+	// Only for video. Decoders work with the coded size, which can be larger than what is shown.
+	Width       int    `json:"width"`
+	Height      int    `json:"height"`
+	CodedWidth  int    `json:"coded_width"`
+	CodedHeight int    `json:"coded_height"`
+	PixelFormat string `json:"pix_fmt"`
+
+	// Only for audio
+	SampleFormat string `json:"sample_fmt"`
+	SampleRate   int    `json:"sample_rate,string"`
+	Channels     int    `json:"channels"`
+}
+
+// probeMedia reads the properties of a file with a single ffprobe call. Counting the packets means
+// reading the whole file, but it is the only reliable way to know the number of video frames: not
+// every file says how many there are or how long it is, and the frame rate may vary.
+func probeMedia(ctx context.Context, filePath string, countPackets bool) (mediaInfo, error) {
+	timeout := constants.FFprobeTimeout
+	args := []string{"-v", "error"} // Only show errors
+	if countPackets {
+		timeout = constants.FFprobeCountTimeout
+		args = append(args, "-count_packets")
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
 	// JSON keeps parsing exact: text and CSV output add separators for nested side data
 	// (ReplayGain, spatial audio, ...) and list MPEG-TS streams again under "programs".
-	outputBytes, err := exec.CommandContext(ctx, "ffprobe",
-		"-v", "error", // Only show errors
-		"-select_streams", "a", // Limits the stream entries to audio; format entries are unaffected
-		"-show_entries", "format=duration:stream=codec_name",
+	args = append(args,
+		"-show_entries", "format=duration:stream=codec_type,codec_name,nb_read_packets,"+
+			"width,height,coded_width,coded_height,pix_fmt,sample_fmt,sample_rate,channels",
 		"-of", "json",
 		"-i", filePath, // -i so a path starting with "-" is not parsed as an option
-	).Output()
+	)
+	outputBytes, err := exec.CommandContext(ctx, "ffprobe", args...).Output()
 	if err != nil {
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			return mediaInfo{}, fmt.Errorf("ffprobe timed out for %s", filepath.Base(filePath))
@@ -123,17 +163,17 @@ func probeMedia(ctx context.Context, filePath string) (mediaInfo, error) {
 		Format struct {
 			Duration string `json:"duration"`
 		} `json:"format"`
-		Streams []struct {
-			CodecName string `json:"codec_name"`
-		} `json:"streams"`
+		Streams []mediaStream `json:"streams"`
 	}
 	if err := json.Unmarshal(outputBytes, &probe); err != nil {
 		return mediaInfo{}, fmt.Errorf("failed to parse ffprobe output for %s: %w", filepath.Base(filePath), err)
 	}
 
-	info := mediaInfo{AudioCodecs: make([]string, 0, len(probe.Streams))}
+	info := mediaInfo{AudioCodecs: []string{}, Streams: probe.Streams}
 	for _, stream := range probe.Streams {
-		info.AudioCodecs = append(info.AudioCodecs, stream.CodecName)
+		if stream.Type == "audio" {
+			info.AudioCodecs = append(info.AudioCodecs, stream.Codec)
+		}
 	}
 	// Duration is absent or "N/A" for some inputs; leave it 0 so progress falls back to estimation.
 	if duration, err := strconv.ParseFloat(probe.Format.Duration, 64); err == nil && duration > 0 {
@@ -191,8 +231,8 @@ func (c *VideoConverter) process(ctx context.Context, job Job) {
 	}
 
 	// Duration drives progress; audio codecs decide whether kept audio can be copied.
-	// On failure the zero mediaInfo means estimated progress and AAC re-encoding.
-	info, err := probeMedia(ctx, job.InputPath)
+	// On failure the zero mediaInfo means estimated progress, AAC re-encoding and no reversing.
+	info, err := probeMedia(ctx, job.InputPath, job.ReverseVideo)
 	if ctx.Err() != nil {
 		return
 	}
@@ -202,6 +242,12 @@ func (c *VideoConverter) process(ctx context.Context, job Job) {
 		log.Printf("Probed input for job %s: duration %.2fs, audio codecs %v", job.ID, info.DurationSeconds, info.AudioCodecs)
 		if info.DurationSeconds == 0 {
 			log.Printf("WARN [job %s]: ffprobe reported no valid duration. Progress estimation will be inaccurate.", job.ID)
+		}
+	}
+	if job.ReverseVideo {
+		if refusal := reverseRefusal(info, !job.RemoveSound, c.reverseMemoryLimit); refusal != "" {
+			c.fail(job, refusal)
+			return
 		}
 	}
 
@@ -269,7 +315,7 @@ func (c *VideoConverter) fail(job Job, message string) {
 // runFFmpeg converts the input of a job to outputPath. If it returns false, the job has ended.
 func (c *VideoConverter) runFFmpeg(ctx context.Context, job Job, info mediaInfo, outputPath string) bool {
 	const cannotStart = "Failed to start FFmpeg"
-	args, err := ffmpegArgs(job, info, outputPath)
+	args, err := ffmpegArgs(job, info, c.encoderThreads, outputPath)
 	if err != nil {
 		log.Printf("ERROR [job %s]: %v", job.ID, err)
 		c.fail(job, cannotStart)
@@ -303,18 +349,21 @@ func (c *VideoConverter) runFFmpeg(ctx context.Context, job Job, info mediaInfo,
 }
 
 // ffmpegArgs returns the arguments that convert the input of a job to outputPath.
-func ffmpegArgs(job Job, info mediaInfo, outputPath string) ([]string, error) {
+func ffmpegArgs(job Job, info mediaInfo, encoderThreads int, outputPath string) ([]string, error) {
 	if _, ok := MediaType(job.TargetFormat); !ok {
 		return nil, fmt.Errorf("unsupported target format %q", job.TargetFormat)
 	}
 
-	// Determine optimal thread count (can be adjusted)
-	threadCount := max(runtime.NumCPU()-constants.ThreadCountReserve, constants.MinThreadCount)
+	x265Params := []string{
+		"log-level=error", // x265 ignores -v, and would write a summary
+		// Without this, x265 starts a thread for every CPU. ffmpeg's -threads does not change that:
+		// it is the number of frames to encode at once, which x265 derives from its pool by itself.
+		fmt.Sprintf("pools=%d", encoderThreads),
+	}
 
 	args := []string{
 		"-n", "-nostdin", // Never overwrite a file or wait for an answer
 		"-i", job.InputPath,
-		"-threads", strconv.Itoa(threadCount),
 		"-progress", "pipe:1", // Send progress info to stdout
 		"-nostats",             // Suppress encoding stats on stderr
 		"-v", "+level+warning", // Write warnings and errors to stderr, and say which is which
@@ -339,7 +388,7 @@ func ffmpegArgs(job Job, info mediaInfo, outputPath string) ([]string, error) {
 	return append(args, // The same for all target formats
 		"-tag:v", "hvc1",
 		"-c:v", "libx265",
-		"-x265-params", "log-level=error", // x265 ignores -v, and would write a summary
+		"-x265-params", strings.Join(x265Params, ":"),
 		"-preset", job.Quality.Preset,
 		"-crf", strconv.Itoa(job.Quality.CRF),
 		"-movflags", "+faststart",

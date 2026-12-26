@@ -20,7 +20,11 @@ var errorLine = regexp.MustCompile(`^(?:x265 |\[[^\]]+ @ [^\]]+\] )*\[(?:error|f
 //
 // Nothing marks a line as written by a decoder, so this names the usual ones. AAC is missing because
 // the encoder has the same name.
-var survivedError = regexp.MustCompile(`^\[(?:h264|hevc|libdav1d|mpeg2video|mpeg4|prores|vp8|vp9) @ `)
+//
+// x265 writes the NUMA error for every thread of its pool where it cannot use NUMA, as in many
+// containers. That is harmless, and log-level does not hide it.
+var survivedError = regexp.MustCompile(`^\[(?:h264|hevc|libdav1d|mpeg2video|mpeg4|prores|vp8|vp9) @ ` +
+	`|^x265 \[error\]: unable to set thread affinity for NUMA node mask`)
 
 // absolutePath matches a slash that does not continue a word, or a Windows drive. FFmpeg writes
 // other slashes too, such as in "30000/1001".

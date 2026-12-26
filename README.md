@@ -29,6 +29,8 @@ For a batch, select **Google Drive** (the triangular Drive icon on phones), past
 
 The list below the converter shows waiting, running and failed conversions. You can abort a conversion at any time, also while it waits for its turn. This deletes the unfinished video. If the page loses its connection, it catches up when the server is reachable again.
 
+**Reverse video** is for short clips, because all frames have to fit in memory. With the default settings, the limit is about 10 seconds in 1080p and 3 seconds in 4K, at 30 frames per second, and half as much for HDR videos. A longer video fails with a message that says how much memory it would need.
+
 Select **Google Drive** again to return to local uploads. Switching sources clears the current selection.
 
 ## Screenshots
@@ -63,7 +65,8 @@ ALLOWED_ORIGINS=http://your-server-ip:3000
 VERSION=latest
 EOF
 
-# Note: ALLOWED_ORIGINS should match the URL where you'll access the web interface
+# Note: ALLOWED_ORIGINS keeps other websites from using your server.
+# Set it to the URL where you'll access the web interface.
 
 # 4. Start the application
 docker compose up -d
@@ -99,7 +102,7 @@ Create a `.env` file with these settings:
 | Variable | Description |
 |----------|-------------|
 | `GOOGLE_DRIVE_API_KEY` | Your Google Drive API key (see below) |
-| `ALLOWED_ORIGINS` | Comma-separated list of allowed URLs (e.g., `https://converter.example.com,https://converter.home.example.com`) |
+| `ALLOWED_ORIGINS` | Comma-separated list of the URLs whose pages may use the server (e.g., `https://converter.example.com,https://converter.home.example.com`). The app's own page always may. If this is not set, every website may |
 
 ### Optional
 
@@ -107,7 +110,8 @@ Create a `.env` file with these settings:
 |----------|---------|-------------|
 | `VERSION` | `latest` | Docker image version (e.g., `1.2.3`) |
 | `HOST_PORT` | `3000` | Port to expose on host machine |
-| `WORKER_COUNT` | CPU cores | Number of concurrent conversions |
+| `WORKER_COUNT` | `2` | Number of concurrent conversions. They share the CPU cores, so more of them mainly need more memory |
+| `REVERSE_MEMORY_LIMIT_MB` | `1024` | How much memory a video may need while it is reversed. [Longer videos are refused](DOCKER.md#memory-for-reversed-videos) |
 | `MAX_FILE_SIZE_MB` | `2000` | Maximum file size in MB. The page refuses larger files before uploading them |
 | `DEFAULT_DRIVE_FOLDER_ID` | - | Pre-fill a default Google Drive folder |
 
@@ -117,7 +121,7 @@ Create a `.env` file with these settings:
 GOOGLE_DRIVE_API_KEY=AIzaSyD...your-key-here
 ALLOWED_ORIGINS=https://converter.example.com
 VERSION=latest
-WORKER_COUNT=4
+WORKER_COUNT=2
 ```
 
 ## 🔑 Getting a Google Drive API Key
@@ -152,14 +156,30 @@ server {
     
     ssl_certificate /path/to/cert.pem;
     ssl_certificate_key /path/to/key.pem;
-    
+
+    # nginx refuses uploads above 1 MB by default. The app has its own limit (MAX_FILE_SIZE_MB)
+    client_max_body_size 0;
+
     location / {
         proxy_pass http://localhost:3000;
-        proxy_set_header Host $host;
+        proxy_set_header Host $http_host; # As the browser sent it, with the port
         proxy_set_header X-Real-IP $remote_addr;
+
+        # Pass on uploads, downloads and progress updates as they arrive, without storing them
+        proxy_http_version 1.1;
+        proxy_request_buffering off;
+        proxy_buffering off;
+
+        # The longest pause in a transfer, not its whole duration. The app also waits 5 minutes
+        client_body_timeout 5m;
+        send_timeout 5m;
+        proxy_send_timeout 5m;
+        proxy_read_timeout 5m;
     }
 }
 ```
+
+The app compares the `Host` header with the address of the page to recognize its own page.
 
 Then update your `.env`:
 ```bash
@@ -186,7 +206,7 @@ docker run -d \
   --stop-timeout 30 \
   -p 3000:3000 \
   -e GOOGLE_DRIVE_API_KEY="your_api_key" \
-  -e ALLOWED_ORIGINS="http://localhost:8080" \
+  -e ALLOWED_ORIGINS="http://localhost:3000" \
   -v ./uploads:/app/uploads \
   -v ./converted:/app/converted \
   ghcr.io/gatanasi/video-converter:latest

@@ -101,7 +101,7 @@ docker compose up -d
 
 ### Unfinished Videos
 
-A video appears in `converted/` only when it is complete. Until then, it is in `converted/.tmp/`. When the container starts, it removes what an interrupted run left there and in `uploads/`.
+A video appears in `converted/` only when it is complete. Until then, it is in `converted/.tmp/`. When the container starts, it removes what an interrupted run left there and in `uploads/`. Two containers must therefore not share these directories: one that starts would delete the unfinished work of the other.
 
 ### View Container Logs
 ```bash
@@ -168,23 +168,26 @@ services:
       resources:
         limits:
           cpus: '4'
-          memory: 4G
+          memory: 6G
 ```
 
+The conversions that run at the same time (`WORKER_COUNT`, 2 by default) share the CPU cores, or the `cpus` limit if there is one. With 8 cores, for example, each of 2 conversions encodes with 4 threads. A single conversion does not get more, also when nothing else runs. To give it all cores, set `WORKER_COUNT=1`.
+
+Each conversion needs about 1.5 GB of memory in 1080p and 5 GB in 4K, and up to `REVERSE_MEMORY_LIMIT_MB` more if it reverses the video. If there is not enough, the system ends FFmpeg and the conversion fails. The `memory` limit above is enough for 2 conversions in 1080p, or for one in 4K with `WORKER_COUNT=1`.
+
+#### Memory for Reversed Videos
+
+To reverse a video, FFmpeg keeps all of its uncompressed frames in memory. A small file can need many gigabytes: 60 seconds in 1080p need about 5.6 GB. The server therefore counts the frames first, and refuses a video that needs more than `REVERSE_MEMORY_LIMIT_MB` (1024 by default). It also refuses a video if it cannot find out how much memory is needed. The estimate is on the safe side, so a video slightly below the limit may be refused.
+
+The limit is for each conversion, and all workers may reverse a video at the same time. If you raise `REVERSE_MEMORY_LIMIT_MB` or `WORKER_COUNT`, raise the [`memory` limit](#resource-limits) too.
+
 ### Reverse Proxy Setup
-Example nginx configuration:
-```nginx
-server {
-    listen 80;
-    server_name converter.example.com;
-    
-    location / {
-        proxy_pass http://localhost:3000;
-        proxy_set_header Host $host;
-        proxy_set_header X-Real-IP $remote_addr;
-    }
-}
-```
+See the [nginx example](README.md#with-https-recommended) in the README. With any other reverse proxy, also make sure that it:
+
+- accepts request bodies up to `MAX_FILE_SIZE_MB` and 1 MB more (nginx refuses more than 1 MB by default)
+- passes on uploads and responses as they arrive, instead of storing them first
+- waits for more than 30 seconds without data, because the stream of progress updates may be silent for that long
+- passes on the `Host` header, including a port other than 80 or 443
 
 ## Published Image Platform
 

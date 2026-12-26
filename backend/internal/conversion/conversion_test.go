@@ -113,15 +113,36 @@ func TestProbeMedia(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			info, err := probeMedia(t.Context(), makeClip(t, dir, tt.file, tt.audioEncoder, tt.outputArgs...))
+			info, err := probeMedia(t.Context(), makeClip(t, dir, tt.file, tt.audioEncoder, tt.outputArgs...), false)
 			require.NoError(t, err)
 			assert.Equal(t, tt.expected, info.AudioCodecs)
 			assert.InDelta(t, 1.0, info.DurationSeconds, 0.1)
+			for _, stream := range info.Streams {
+				assert.Zero(t, stream.Packets, "reading the whole file takes long and was not asked for")
+			}
 		})
 	}
 
+	// What reverseMemory needs, from a file whose header has no duration, as browsers record them
+	t.Run("Counted frames", func(t *testing.T) {
+		info, err := probeMedia(t.Context(), makeClip(t, dir, "live.mkv", "aac", "-live", "1"), true)
+		require.NoError(t, err)
+		assert.Zero(t, info.DurationSeconds)
+		require.Len(t, info.Streams, 2)
+		video, audio := info.Streams[0], info.Streams[1]
+		assert.Equal(t, videoStream(320, 240, "yuv420p", 25), mediaStream{Type: video.Type,
+			Width: video.Width, Height: video.Height, PixelFormat: video.PixelFormat, Packets: video.Packets})
+		assert.GreaterOrEqual(t, video.CodedWidth, 320)
+		assert.GreaterOrEqual(t, video.CodedHeight, 240)
+		assert.Equal(t, "aac", audio.Codec)
+		assert.Equal(t, 2, audio.Channels)
+		assert.Equal(t, 44100, audio.SampleRate)
+		assert.Equal(t, "fltp", audio.SampleFormat)
+		assert.Positive(t, audio.Packets)
+	})
+
 	t.Run("Missing file", func(t *testing.T) {
-		_, err := probeMedia(t.Context(), filepath.Join(dir, "missing.mkv"))
+		_, err := probeMedia(t.Context(), filepath.Join(dir, "missing.mkv"), false)
 		assert.Error(t, err)
 	})
 }
@@ -163,7 +184,7 @@ func TestProcess_KeepSoundProducesAppleCompatibleAudio(t *testing.T) {
 			status := runJob(t, newTestJob("test", input, output))
 			require.Equal(t, StateDone, status.State, status.Error)
 
-			info, err := probeMedia(t.Context(), output)
+			info, err := probeMedia(t.Context(), output, false)
 			require.NoError(t, err)
 			assert.Equal(t, tt.wantAudio, info.AudioCodecs)
 			if tt.wantCopy {
@@ -237,11 +258,16 @@ func newTestJob(id, input, output string) Job {
 // runJob takes a job through a converter of its own and returns how it ended.
 func runJob(t *testing.T, job Job) Status {
 	t.Helper()
+	return runJobWithLimit(t, job, 0)
+}
+
+func runJobWithLimit(t *testing.T, job Job, reverseMemoryLimit int64) Status {
+	t.Helper()
 	store := NewStore()
 	require.NoError(t, store.Enqueue(job))
 	ctx, job, ok := store.next()
 	require.True(t, ok)
-	NewVideoConverter(1, store).process(ctx, job)
+	NewVideoConverter(1, reverseMemoryLimit, store).process(ctx, job)
 	status, ok := store.Status(job.ID)
 	require.True(t, ok)
 	require.True(t, status.State.Terminal(), "the job is still %s", status.State)
@@ -315,7 +341,7 @@ func TestProgressHandler(t *testing.T) {
 		store := NewStore()
 		require.NoError(t, store.Enqueue(Job{ID: id}))
 		_, _, _ = store.next()
-		handle = NewVideoConverter(1, store).progressHandler(id, durationSeconds)
+		handle = NewVideoConverter(1, 0, store).progressHandler(id, durationSeconds)
 		return handle, func() float64 {
 			status, _ := store.Status(id)
 			return status.Progress

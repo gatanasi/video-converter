@@ -21,6 +21,8 @@ Automated CI/CD workflows that build and publish Docker images to GitHub Contain
 Reusable workflow used by CI and Release workflows.
 It now verifies package installs via the root `pnpm-lock.yaml`, so every caller benefits from the single workspace lockfile and avoids drift from per-package installs.
 
+The backend is tested with the Go version that the `Dockerfile` builds it with. Renovate updates the version there, and the pull request then runs the tests with it. The `go` directive in `backend/go.mod` is something else: the oldest version that can build the backend.
+
 ## Docker Images
 
 Published to: `ghcr.io/gatanasi/video-converter`

@@ -32,3 +32,34 @@ func TestNew_DirectoriesAreAbsolute(t *testing.T) {
 	assert.Equal(t, filepath.Join(workingDir, "in"), config.UploadsDir)
 	assert.Equal(t, elsewhere, config.ConvertedDir)
 }
+
+func TestNew_WorkerCount(t *testing.T) {
+	t.Setenv("GOOGLE_DRIVE_API_KEY", "test-api-key")
+	for value, want := range map[string]int{
+		"":     constants.DefaultWorkerCount,
+		"1":    1,
+		"12":   12,
+		"0":    constants.DefaultWorkerCount,
+		"-3":   constants.DefaultWorkerCount,
+		"many": constants.DefaultWorkerCount,
+	} {
+		t.Setenv("WORKER_COUNT", value)
+		assert.Equal(t, want, New().WorkerCount, "WORKER_COUNT=%q", value)
+	}
+	assert.Equal(t, 2, constants.DefaultWorkerCount, "compose.yaml has the same default")
+}
+
+func TestNew_ReverseMemoryLimit(t *testing.T) {
+	t.Setenv("GOOGLE_DRIVE_API_KEY", "test-api-key")
+	for value, wantMB := range map[string]int64{
+		"":     1024, // compose.yaml has the same default
+		"1":    1,
+		"4096": 4096,
+		"0":    1024, // Not "no limit"
+		"-1":   1024,
+		"1G":   1024,
+	} {
+		t.Setenv("REVERSE_MEMORY_LIMIT_MB", value)
+		assert.Equal(t, wantMB<<20, New().ReverseMemoryLimit, "REVERSE_MEMORY_LIMIT_MB=%q", value)
+	}
+}

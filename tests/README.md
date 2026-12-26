@@ -3,7 +3,10 @@
 This package contains end-to-end smoke tests executed against a running Docker
 instance of the Video Converter application. They are designed to validate that
 critical API endpoints respond with the expected status codes and that the
-frontend bundle can be served after a fresh build.
+frontend bundle can be served after a fresh build. One test runs a real
+conversion: it uploads a clip of 1 second, waits until it is converted, checks
+the downloaded video and deletes it. The clip is made with the FFmpeg in the
+container, so FFmpeg does not have to be installed on the host.
 
 ## Running Locally
 
@@ -35,5 +38,7 @@ The GitHub Actions workflow `.github/workflows/smoke-tests.yml` runs the same
 
 - `run-smoke-tests.sh` – Orchestrates container lifecycle and test execution.
 - `smoke-tests.ts` – Implements the HTTP-level assertions using native `fetch`.
+  It runs `ffmpeg` and `ffprobe` in the container (`CONTAINER_NAME`,
+  `video-converter` by default) through `docker exec`.
 - `tsconfig.json` – Extends the frontend TypeScript configuration for the smoke
   test workspace.

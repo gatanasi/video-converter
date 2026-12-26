@@ -34,12 +34,13 @@ func newHandlerTestEnv(t *testing.T) *handlerTestEnv {
 		ConvertedDir:         convertedDir,
 		GoogleDriveAPIKey:    "test-api-key",
 		WorkerCount:          2,
+		ReverseMemoryLimit:   1 << 30,
 		AllowedOrigins:       []string{"*"},
 		DefaultDriveFolderId: "test-folder-id",
 	}
 
 	store := conversion.NewStore()
-	converter := conversion.NewVideoConverter(config.WorkerCount, store)
+	converter := conversion.NewVideoConverter(config.WorkerCount, config.ReverseMemoryLimit, store)
 
 	return &handlerTestEnv{
 		handler:      NewHandler(config, converter, store),
