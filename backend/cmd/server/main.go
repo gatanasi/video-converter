@@ -47,7 +47,7 @@ func main() {
 	mux := http.NewServeMux()
 	handler.SetupRoutes(mux)
 
-	server := newServer(conf, mux)
+	server := newServer(mux)
 
 	listener, err := start(conf, converter)
 	if err != nil {
@@ -120,7 +120,7 @@ type appServer struct {
 
 // newServer creates the HTTP server for handler. It sets no ReadTimeout or WriteTimeout,
 // because those cover a whole transfer; middleware.Deadlines limits stalled clients instead.
-func newServer(conf models.Config, handler http.Handler) *appServer {
+func newServer(handler http.Handler) *appServer {
 	// Shutdown waits for open requests, and an event stream ends only when its request
 	// context does.
 	ctx, cancel := context.WithCancel(context.Background())

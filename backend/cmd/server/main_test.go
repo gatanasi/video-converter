@@ -96,7 +96,7 @@ func startServer(t *testing.T, handler http.Handler) *testServer {
 	transport := &http.Transport{DialContext: func(context.Context, string, string) (net.Conn, error) {
 		return listener.dial()
 	}}
-	server := newServer(conf, handler)
+	server := newServer(handler)
 	served := make(chan struct{})
 	go func() {
 		defer close(served)
