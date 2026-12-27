@@ -2,7 +2,7 @@
   "name": "video-converter-root",
   "version": "3.1.1",
   "private": true,
-  "packageManager": "pnpm@12.27.0",
+  "packageManager": "pnpm@12.30.1",
   "devDependencies": {
     "@commitlint/cli": "21.3.0",
     "@commitlint/config-conventional": "21.3.0",
