@@ -1,5 +1,16 @@
 # Changelog
 
+## [3.1.2](https://github.com/gatanasi/video-converter/compare/v3.1.1...v3.1.2) (2026-12-27)
+
+
+### Miscellaneous Chores
+
+* **deps:** lock file maintenance ([#427](https://github.com/gatanasi/video-converter/issues/427)) ([a206a61](https://github.com/gatanasi/video-converter/commit/a206a611ecd796b2d51579940d4e096aef5b0929))
+* **deps:** update docker minor updates ([#423](https://github.com/gatanasi/video-converter/issues/423)) ([0f2eda2](https://github.com/gatanasi/video-converter/commit/0f2eda2b3a0217d1caeda37c0894c290fcdd40d7))
+* **deps:** update golangci/golangci-lint-action action to v10 ([#426](https://github.com/gatanasi/video-converter/issues/426)) ([fe76be1](https://github.com/gatanasi/video-converter/commit/fe76be1679a4c1e13787266a9824185d8c265e19))
+* **deps:** update googleapis/release-please-action action to v5.0.4 ([#424](https://github.com/gatanasi/video-converter/issues/424)) ([1200449](https://github.com/gatanasi/video-converter/commit/120044954c22a50a5ef73c72e37bf5e9840a931a))
+* **deps:** update npm non-major devdependencies ([#425](https://github.com/gatanasi/video-converter/issues/425)) ([f1c92e5](https://github.com/gatanasi/video-converter/commit/f1c92e5d5474172e85d3072eb4b6903f3ed9f6c6))
+
 ## [3.1.1](https://github.com/gatanasi/video-converter/compare/v3.1.0...v3.1.1) (2026-12-26)
 
 
